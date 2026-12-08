@@ -38,7 +38,7 @@ dev = [
     # Used by the container-hardening tests to read docker-compose.yml. It
     # arrives transitively today; declaring it means a dependency bump cannot
     # silently take the test suite with it.
-    "pyyaml>=6.0.3",
+    "pyyaml>=6.0.4",
 ]
 
 [tool.pytest.ini_options]
