@@ -22,7 +22,7 @@ dependencies = [
     # the SSE endpoints, which matters once the HTTP transport lands.
     "mcp>=2.3.0,<3.0.0",
     "fastapi>=0.165.0,<1",
-    "uvicorn[standard]>=0.54.0,<1",
+    "uvicorn[standard]>=0.55.0,<1",
     "python-multipart>=0.0.34",
     "pydantic>=2.14.4,<3",
     "spacy>=3.8.18,<4",
