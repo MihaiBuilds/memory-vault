@@ -34,7 +34,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "httpx>=0.29.0",
-    "ruff>=0.17.6",
+    "ruff>=0.17.7",
     # Used by the container-hardening tests to read docker-compose.yml. It
     # arrives transitively today; declaring it means a dependency bump cannot
     # silently take the test suite with it.
