@@ -1,0 +1,111 @@
+"""
+The documentation says what the code does.
+
+Memory Vault used to say it runs no timer. It still runs none by default, but
+the sentence is only true with a qualifier now, so every place that says it
+has to carry the qualifier. And the README has to tell a user what they are
+opting into before they start the scheduler.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+THIS_FILE = Path(__file__).resolve()
+
+
+def _text_files():
+    roots = [REPO / "src", REPO / "tests", REPO / "docs"]
+    for root in roots:
+        for path in root.rglob("*"):
+            if path.suffix in {".py", ".md"} and path.resolve() != THIS_FILE:
+                yield path
+    yield REPO / "README.md"
+
+
+def test_no_timer_claims_carry_the_opt_in_qualifier():
+    unqualified = []
+    for path in _text_files():
+        text = re.sub(r"[\s#]+", " ", path.read_text(errors="ignore"))
+        for match in re.finditer(r"no timer", text, flags=re.IGNORECASE):
+            tail = text[match.end() : match.end() + 120]
+            if "unless" not in tail.lower():
+                unqualified.append(str(path.relative_to(REPO)))
+    assert unqualified == []
+
+
+def _section(text: str, heading: str) -> str:
+    match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    assert match, f"README has no '## {heading}' section"
+    return match.group(1)
+
+
+class TestReadmeScheduling:
+    def setup_method(self):
+        self.section = _section((REPO / "README.md").read_text(), "Scheduling").lower()
+
+    def test_says_it_is_off_unless_started(self):
+        assert "memory-vault scheduler" in self.section
+        assert "off" in self.section
+
+    def test_says_utc_only(self):
+        assert "utc" in self.section
+
+    def test_lists_the_operations(self):
+        assert "purge-forgotten" in self.section
+        assert "warm-index" in self.section
+
+    def test_states_the_seven_day_minimum(self):
+        assert "7 days" in self.section
+
+    def test_says_missed_runs_are_skipped(self):
+        assert "skipped" in self.section
+        assert "not caught up" in self.section
+
+    def test_says_a_second_scheduler_exits(self):
+        assert "second scheduler" in self.section
+
+    def test_documents_the_cron_forms_that_are_not_accepted(self):
+        for needle in ("5 fields", "l", "#"):
+            assert needle in self.section
+        assert "either" in self.section, "the day-of-month / day-of-week OR rule"
+
+
+class TestThreatModel:
+    def setup_method(self):
+        self.text = (REPO / "docs" / "threat-model.md").read_text()
+        self.lower = re.sub(r"\s+", " ", self.text.lower())
+
+    def test_has_a_scheduler_section(self):
+        assert re.search(r"^#+ .*scheduler", self.text, re.M | re.I)
+
+    def test_says_what_the_scheduler_is_and_is_not(self):
+        for needle in (
+            "separate",
+            "off unless",
+            "command line",
+            "same database credential",
+            "forget",
+        ):
+            assert needle in self.lower, needle
+
+    def test_the_deletion_line_mentions_the_scheduled_purge_and_its_minimum(self):
+        start = self.text.index("**Deletion recovering storage.**")
+        paragraph = self.text[start : self.text.index("\n\n", start)].lower()
+        assert "scheduled" in paragraph
+        assert "7 days" in paragraph
+
+
+def test_changelog_unreleased_names_the_opt_in():
+    text = (REPO / "CHANGELOG.md").read_text()
+    unreleased = text[text.index("## [Unreleased]") : text.index("## [1.7.0]")]
+    assert "scheduler" in unreleased.lower()
+    assert "### Added" in unreleased
+    assert "opt-in" in unreleased.lower() or "off by default" in unreleased.lower()
+
+
+def test_the_old_changelog_history_is_left_alone():
+    text = (REPO / "CHANGELOG.md").read_text()
+    assert "Memory Vault runs no timer, so nothing" in text

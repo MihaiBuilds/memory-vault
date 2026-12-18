@@ -141,7 +141,43 @@ terminate it at a reverse proxy.
 resets on restart and is trivially bypassed by a distributed source.
 
 **Deletion recovering storage.** `forget` is a soft delete — the row is marked,
-not removed, so the content remains in the database. Tracked in issue #74.
+not removed, so the content remains in the database. `purge_forgotten` removes
+it for good, on request or from the opt-in scheduler (see "The scheduler"
+below), which keeps at least 7 days of forgotten memories on a scheduled
+purge. Tracked in issue #74.
+
+---
+
+## The scheduler
+
+`memory-vault scheduler` is an opt-in, separate, long-running process. It is
+off unless you start it (in Docker, with `docker compose --profile scheduler
+up`), and it does nothing until you add a schedule.
+
+- **What it can do.** Two operations of Memory Vault's own, from a fixed list:
+  `purge-forgotten` and `warm-index`. No shell, no outbound request and no
+  user-written code. A schedule row names an operation; it cannot name
+  anything else, and its arguments are checked when it is added and again each
+  time it fires.
+- **Deletion has a floor.** A scheduled purge keeps at least 7 days of
+  forgotten memories, with no option to lower it, so an accidental `forget`
+  can still be undone after an unattended run. Each run records its time,
+  status and counts on the schedule row, and logs one line.
+- **Who can create a schedule.** Schedules are created from the command line
+  only. There is no REST or MCP route to add one, so text an agent reads
+  cannot set up deletion that keeps running after the session ends.
+- **What this does not stop.** The scheduler holds the same database
+  credential as the API, so anyone holding that credential can write the
+  `schedules` table, just as they can already delete chunks. MCP's immediate
+  `forget` and `purge_forgotten` (including `older_than_days=0`) are
+  unchanged. The command-line-only rule limits the interface, not the
+  database permission. The readonly role can read the table and cannot write
+  it.
+- **One scheduler.** It holds a database lock, so a second one exits. If it
+  loses the lock connection it exits with an error rather than carry on.
+- **The Docker service** publishes no port, runs no migrations, carries no
+  migration credential, and is hardened like the app container (read-only
+  filesystem, no capabilities, no new privileges).
 
 ---
 
