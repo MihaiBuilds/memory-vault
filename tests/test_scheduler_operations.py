@@ -9,6 +9,7 @@ the same check runs when a schedule is added and when it fires.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,93 @@ from memory_vault.scheduler.operations import (
 )
 
 SCHEDULER_DIR = Path(operations.__file__).resolve().parent
+
+BANNED_MODULES = {
+    "subprocess",
+    "importlib",
+    "socket",
+    "urllib",
+    "httpx",
+    "requests",
+    "pty",
+    "ctypes",
+}
+BANNED_CALLS = {"eval", "exec", "compile", "getattr", "__import__"}
+BANNED_ATTRS = {"system", "popen"}
+
+
+# os.execv, execve, execvp, execvpe, execl, execle, execlp, execlpe: the exec
+# family, but not a function that merely starts with "exec", like execute_query.
+_EXEC_FAMILY = re.compile(r"^exec[vl]")
+
+
+def _banned_attr(name: str) -> bool:
+    return (
+        name in BANNED_ATTRS
+        or bool(_EXEC_FAMILY.match(name))
+        or name.startswith(("spawn", "posix_spawn", "create_subprocess"))
+        or name in {"fork", "forkpty"}
+    )
+
+
+def _offences(source: str, filename: str) -> list[str]:
+    """Every way `source` could start a process, import by name or reach the network."""
+    offences: list[str] = []
+    for node in ast.walk(ast.parse(source, filename=filename)):
+        if isinstance(node, ast.Import):
+            modules = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            modules = [node.module or ""]
+        else:
+            modules = []
+        for module in modules:
+            if module.split(".")[0] in BANNED_MODULES or module.startswith("memory_vault.mcp"):
+                offences.append(f"{filename}: imports {module}")
+        if isinstance(node, ast.ImportFrom):
+            # `from os import system` hides the call behind a bare name.
+            for alias in node.names:
+                if _banned_attr(alias.name) or alias.name in BANNED_CALLS:
+                    offences.append(f"{filename}: imports {alias.name} from {node.module}")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in BANNED_CALLS or _banned_attr(node.func.id):
+                offences.append(f"{filename}:{node.lineno}: calls {node.func.id}")
+        if isinstance(node, ast.Attribute) and _banned_attr(node.attr):
+            offences.append(f"{filename}:{node.lineno}: uses .{node.attr}")
+    return offences
+
+
+class TestTheBanTestCatchesWhatItShould:
+    """The walk above is only worth something if it fails on the real thing."""
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "import subprocess",
+            "from subprocess import run",
+            "import os\nos.system('id')",
+            "from os import system\nsystem('id')",
+            "from asyncio import create_subprocess_shell",
+            "import asyncio\nasyncio.create_subprocess_exec('id')",
+            "import os\nos.posix_spawn('a', [], {})",
+            "import os\nos.spawnl(0, 'a')",
+            "import os\nos.execvpe('a', [], {})",
+            "import os\nos.execle('a', 'a', {})",
+            "from os import execv\nexecv('a', [])",
+            "import os\nos.fork()",
+            "eval('1')",
+            "exec('x=1')",
+            "getattr(object, 'x')",
+            "import importlib",
+            "import urllib.request",
+            "from memory_vault.mcp import server",
+            "import memory_vault.mcp.server",
+        ],
+    )
+    def test_flags(self, source):
+        assert _offences(source, "sample.py")
+
+    def test_leaves_ordinary_code_alone(self):
+        assert _offences("import asyncio\nimport logging\nasyncio.sleep(1)\n", "ok.py") == []
 
 
 class TestTheMapping:
@@ -36,43 +124,9 @@ class TestTheMapping:
         Walks every module of the package. A schedule row could not reach any
         of these today; the test is what stops a later edit from adding one.
         """
-        banned_modules = {
-            "subprocess",
-            "importlib",
-            "socket",
-            "urllib",
-            "httpx",
-            "requests",
-            "pty",
-            "ctypes",
-        }
-        banned_calls = {"eval", "exec", "compile", "getattr", "__import__"}
-        banned_attrs = {"system", "popen", "execv", "execve", "execvp", "execl", "execlp"}
         offences: list[str] = []
-
         for path in sorted(SCHEDULER_DIR.glob("*.py")):
-            tree = ast.parse(path.read_text(), filename=str(path))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    names = [a.name for a in node.names]
-                elif isinstance(node, ast.ImportFrom):
-                    names = [node.module or ""]
-                else:
-                    names = []
-                for name in names:
-                    if name.split(".")[0] in banned_modules:
-                        offences.append(f"{path.name}: imports {name}")
-                    if name.startswith("memory_vault.mcp"):
-                        offences.append(f"{path.name}: imports {name}")
-                if isinstance(node, ast.Call):
-                    func = node.func
-                    if isinstance(func, ast.Name) and func.id in banned_calls:
-                        offences.append(f"{path.name}:{node.lineno}: calls {func.id}")
-                    if isinstance(func, ast.Attribute):
-                        if func.attr in banned_attrs or func.attr.startswith("create_subprocess"):
-                            offences.append(f"{path.name}:{node.lineno}: calls .{func.attr}")
-                if isinstance(node, ast.Attribute) and node.attr.startswith("create_subprocess"):
-                    offences.append(f"{path.name}:{node.lineno}: uses .{node.attr}")
+            offences += _offences(path.read_text(), path.name)
 
         assert offences == []
 
