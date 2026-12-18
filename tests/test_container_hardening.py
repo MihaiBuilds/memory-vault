@@ -94,33 +94,118 @@ def test_embedding_model_is_baked_in_at_build_time(dockerfile):
     )
 
 
-@pytest.fixture
-def app_service():
-    compose = yaml.safe_load((REPO / "docker-compose.yml").read_text())
-    return compose["services"]["app"]
+MEMORY_VAULT_IMAGE = "ghcr.io/mihaibuilds/memory-vault"
+
+
+def _compose() -> dict:
+    return yaml.safe_load((REPO / "docker-compose.yml").read_text())
+
+
+def _memory_vault_services() -> dict[str, dict]:
+    """
+    Every compose service that runs the Memory Vault image, picked by image
+    rather than by a list of names. A service added later on the same image is
+    covered without anyone remembering to extend a list. `db` runs the upstream
+    Postgres image and is left as it is: a read-only root filesystem would
+    break it.
+    """
+    return {
+        name: service
+        for name, service in _compose()["services"].items()
+        if str(service.get("image", "")).split(":")[0] == MEMORY_VAULT_IMAGE
+    }
+
+
+@pytest.fixture(params=sorted(_memory_vault_services()))
+def mv_service(request):
+    return _memory_vault_services()[request.param]
+
+
+def test_the_services_picked_by_image_include_app_and_scheduler():
+    assert {"app", "scheduler"} <= set(_memory_vault_services())
+    assert "db" not in _memory_vault_services()
 
 
 class TestComposeHardening:
-    def test_root_filesystem_is_read_only(self, app_service):
-        assert app_service.get("read_only") is True
+    def test_root_filesystem_is_read_only(self, mv_service):
+        assert mv_service.get("read_only") is True
 
-    def test_all_capabilities_are_dropped(self, app_service):
-        assert app_service.get("cap_drop") == ["ALL"]
+    def test_all_capabilities_are_dropped(self, mv_service):
+        assert mv_service.get("cap_drop") == ["ALL"]
 
-    def test_privilege_escalation_is_blocked(self, app_service):
-        assert "no-new-privileges:true" in (app_service.get("security_opt") or [])
+    def test_privilege_escalation_is_blocked(self, mv_service):
+        assert "no-new-privileges:true" in (mv_service.get("security_opt") or [])
 
-    def test_tmp_is_writable_for_streamed_uploads(self, app_service):
+    def test_tmp_is_writable_for_streamed_uploads(self, mv_service):
         """
         File ingestion streams to a tempfile. With a read-only rootfs and no
         tmpfs, upload returns 500 while everything else keeps working — the
         kind of partial break that survives a smoke test.
         """
-        tmpfs = app_service.get("tmpfs") or []
+        tmpfs = mv_service.get("tmpfs") or []
         assert any(entry.split(":")[0] == "/tmp" for entry in tmpfs), (
             "read_only rootfs requires a tmpfs at /tmp or file upload breaks"
         )
 
-    def test_logs_still_have_a_writable_destination(self, app_service):
-        volumes = app_service.get("volumes") or []
+    def test_logs_still_have_a_writable_destination(self, mv_service):
+        volumes = mv_service.get("volumes") or []
         assert any("/var/log/memory-vault" in v for v in volumes)
+
+
+class TestSchedulerService:
+    """
+    The scheduler is opt-in and must not inherit what makes `app` an API.
+    It would otherwise run migrations, open a port and answer to a health
+    probe meant for a different process.
+    """
+
+    @pytest.fixture
+    def scheduler(self):
+        return _compose()["services"]["scheduler"]
+
+    def test_it_only_starts_when_the_profile_is_asked_for(self, scheduler):
+        assert scheduler.get("profiles") == ["scheduler"]
+
+    def test_its_entrypoint_is_the_scheduler_command_not_the_start_script(self, scheduler):
+        assert scheduler.get("entrypoint") == ["memory-vault", "scheduler"]
+
+    def test_it_publishes_no_ports(self, scheduler):
+        assert "ports" not in scheduler
+
+    def test_it_does_not_inherit_the_api_health_probe(self, scheduler):
+        """The image's HEALTHCHECK curls the API port, which this process does not open."""
+        healthcheck = scheduler.get("healthcheck")
+        assert healthcheck, "the image's API healthcheck would mark it unhealthy"
+        assert healthcheck.get("disable") is True or healthcheck.get("test")
+
+    def test_it_has_no_api_settings(self, scheduler):
+        env = scheduler.get("environment") or {}
+        assert [k for k in env if k.startswith("API_")] == []
+
+    def test_it_writes_its_own_log_file(self, scheduler):
+        """Two processes rotating one file would interleave and lose lines."""
+        log_file = (scheduler.get("environment") or {}).get("LOG_FILE", "")
+        assert log_file.startswith("/var/log/memory-vault/")
+        assert log_file != "/var/log/memory-vault/app.jsonl"
+
+    def test_it_has_no_migration_credential(self, scheduler):
+        env = scheduler.get("environment") or {}
+        assert "DB_MIGRATION_USER" not in env
+        assert "DB_MIGRATION_PASSWORD" not in env
+
+    def test_it_has_no_commented_out_migration_credential_either(self):
+        """Uncommenting the app's example block must not hand the scheduler DDL rights."""
+        text = (REPO / "docker-compose.yml").read_text()
+        start = text.index("  scheduler:")
+        end = text.index("\nvolumes:", start)
+        assert "DB_MIGRATION" not in text[start:end]
+
+    def test_it_waits_for_a_healthy_app_so_migrations_have_run(self, scheduler):
+        assert scheduler["depends_on"]["app"]["condition"] == "service_healthy"
+
+    def test_it_restarts_after_it_exits_non_zero(self, scheduler):
+        """Losing the lock connection exits non-zero; this is what starts it again."""
+        assert scheduler.get("restart") in {"unless-stopped", "always", "on-failure"}
+
+    def test_it_runs_the_same_image_tag_as_the_app(self, scheduler):
+        assert scheduler["image"] == _compose()["services"]["app"]["image"]

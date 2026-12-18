@@ -61,6 +61,46 @@ services:
     volumes:
       - app_logs:/var/log/memory-vault
 
+  # Opt-in scheduler. It does not start with `docker compose up`; start it with
+  #   docker compose --profile scheduler up -d
+  # and add schedules with `memory-vault schedule add` (see README, Scheduling).
+  # It runs the same image as `app` but only the scheduler: no API, no
+  # migrations, no published port, no migration credential.
+  scheduler:
+    image: ghcr.io/mihaibuilds/memory-vault:1.7.0
+    profiles: ["scheduler"]
+    entrypoint: ["memory-vault", "scheduler"]
+    depends_on:
+      app:
+        # `app` runs the migrations, including the one that creates the
+        # schedules table, before it reports healthy.
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: memory_vault
+      DB_USER: memory_vault
+      DB_PASSWORD: memory_vault
+      LOG_LEVEL: "INFO"
+      # Its own file: two processes rotating one log would interleave.
+      LOG_FILE: /var/log/memory-vault/scheduler.jsonl
+    # The image's health check probes the API port, which this process does not
+    # open, so it would report unhealthy forever.
+    healthcheck:
+      disable: true
+    # The scheduler exits non-zero if it loses its database lock; this starts
+    # it again.
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    volumes:
+      - app_logs:/var/log/memory-vault
+
 volumes:
   pgdata:
   app_logs:
