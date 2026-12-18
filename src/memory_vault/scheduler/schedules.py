@@ -33,6 +33,18 @@ NAME_MAX_LENGTH = 64
 
 _INTEGER = re.compile(r"[+-]?[0-9]+")
 
+# C0 and C1 control characters, including ESC, newline and DEL.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def printable(value: object) -> str:
+    """Return `value` as text with control characters replaced, for the terminal.
+
+    Names are checked when a schedule is added, but a row edited in the database
+    can hold anything, and `schedule list` prints what is stored.
+    """
+    return _CONTROL.sub("?", str(value))
+
 
 class ScheduleError(ValueError):
     """A schedule could not be added. The message is safe to show the user."""

@@ -189,6 +189,34 @@ class TestCommandLine:
         for needle in ("nightly", "0 3 * * *", "purge-forgotten", "14", "2026-01-02", "ok", "3"):
             assert needle in out
 
+    async def test_list_prints_no_control_characters_from_stored_values(
+        self, keep_pool_open, capsys
+    ):
+        """
+        A row edited with the app credential can hold terminal escape sequences.
+        Names are checked at `add`, but `list` prints whatever is in the table.
+        """
+        await execute_query(
+            """INSERT INTO schedules (name, operation, cron_expression, next_run_at,
+                                      last_status, last_result)
+               VALUES (%s, %s, %s, now(), %s, %s::jsonb)""",
+            (
+                "evil\x1b[31m-name",
+                "purge\x1b]0;title\x07-forgotten",
+                "* * * * *\x9b",
+                "ok\x1b[2J",
+                '{"purged\\u001b[1m": "1\\u007f\\n2"}',
+            ),
+        )
+
+        await cli._cmd_schedule(argparse.Namespace(command="schedule", schedule_cmd="list"))
+
+        out = capsys.readouterr().out
+        assert "evil" in out, "the row should still be listed"
+        bad = [c for c in out if (ord(c) < 32 and c != "\n") or 0x7F <= ord(c) <= 0x9F]
+        assert bad == [], f"control characters reached the terminal: {bad!r}"
+        assert out.count("\n") == 2, "an embedded newline must not forge an extra row"
+
     async def test_list_when_empty_says_so(self, keep_pool_open, capsys):
         await cli._cmd_schedule(argparse.Namespace(command="schedule", schedule_cmd="list"))
 

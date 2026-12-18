@@ -446,15 +446,20 @@ async def _cmd_space(args) -> None:
 
 
 def _format_schedule_result(result) -> str:
+    from memory_vault.scheduler.schedules import printable
+
     if not result:
         return "-"
-    return " ".join(f"{k}={v}" for k, v in result.items() if k != "success")
+    if not isinstance(result, dict):
+        return printable(result)
+    return printable(" ".join(f"{k}={v}" for k, v in result.items() if k != "success"))
 
 
 async def _cmd_schedule(args) -> None:
     from memory_vault.models.db import close_pool, init_pool
     from memory_vault.scheduler import schedules
 
+    printable = schedules.printable
     await init_pool()
     try:
         if args.schedule_cmd == "add":
@@ -480,11 +485,12 @@ async def _cmd_schedule(args) -> None:
                 f"{'NEXT RUN':<20} {'ENABLED':<8} {'LAST':<8} LAST RESULT"
             )
             for r in rows:
-                age = "-" if r["purge_age_days"] is None else str(r["purge_age_days"])
-                last = r["last_status"] or "-"
+                age = "-" if r["purge_age_days"] is None else printable(r["purge_age_days"])
+                last = printable(r["last_status"] or "-")
                 result = _format_schedule_result(r["last_result"])
                 print(
-                    f"{r['name']:<20} {r['cron_expression']:<16} {r['operation']:<16} "
+                    f"{printable(r['name']):<20} {printable(r['cron_expression']):<16} "
+                    f"{printable(r['operation']):<16} "
                     f"{age:<7} {str(r['next_run_at'])[:19]:<20} "
                     f"{'yes' if r['enabled'] else 'no':<8} {last:<8} {result}"
                 )
