@@ -1,3 +1,14 @@
+# Database settings shared by `app` and `scheduler`, so they cannot drift apart.
+# To move to the least-privilege roles (docs/threat-model.md), change DB_USER and
+# DB_PASSWORD here: the scheduler needs the same login as the API, not the
+# bootstrap user. Migration credentials are NOT shared; see the app service.
+x-db-env: &db-env
+  DB_HOST: db
+  DB_PORT: 5432
+  DB_NAME: memory_vault
+  DB_USER: memory_vault
+  DB_PASSWORD: memory_vault
+
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -27,15 +38,12 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DB_HOST: db
-      DB_PORT: 5432
-      DB_NAME: memory_vault
-      DB_USER: memory_vault
-      DB_PASSWORD: memory_vault
+      <<: *db-env
       # Least-privilege option: migrations define memory_vault_app /
       # memory_vault_readonly / memory_vault_migrator group roles. To use them,
-      # create two login roles, grant each one group, then point DB_USER at the
-      # app role and set the two variables below to the migrator. Unset means
+      # create two login roles, grant each one group, then point DB_USER (in
+      # x-db-env above, shared with the scheduler) at the app role and set the
+      # two variables below to the migrator. Unset means
       # migrations run as DB_USER, which is the single-role setup above.
       # See docs/threat-model.md.
       # DB_MIGRATION_USER: memory_vault_migrate
@@ -57,6 +65,42 @@ services:
       - no-new-privileges:true
     tmpfs:
       # File uploads are streamed to a tempfile before ingestion.
+      - /tmp
+    volumes:
+      - app_logs:/var/log/memory-vault
+
+  # Opt-in scheduler. It does not start with `docker compose up`; start it with
+  #   docker compose --profile scheduler up -d
+  # and add schedules with `memory-vault schedule add` (see README, Scheduling).
+  # It runs the same image as `app` but only the scheduler: no API, no
+  # migrations, no published port, no migration credential.
+  scheduler:
+    image: ghcr.io/mihaibuilds/memory-vault:1.7.0
+    profiles: ["scheduler"]
+    entrypoint: ["memory-vault", "scheduler"]
+    depends_on:
+      app:
+        # `app` runs the migrations, including the one that creates the
+        # schedules table, before it reports healthy.
+        condition: service_healthy
+    environment:
+      <<: *db-env
+      LOG_LEVEL: "INFO"
+      # Its own file: two processes rotating one log would interleave.
+      LOG_FILE: /var/log/memory-vault/scheduler.jsonl
+    # The image's health check probes the API port, which this process does not
+    # open, so it would report unhealthy forever.
+    healthcheck:
+      disable: true
+    # The scheduler exits non-zero if it loses its database lock; this starts
+    # it again.
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
       - /tmp
     volumes:
       - app_logs:/var/log/memory-vault

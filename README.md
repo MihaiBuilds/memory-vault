@@ -682,6 +682,58 @@ These trade-offs are deliberate. spaCy + co-occurrence is fast, free, and gets y
 
 ---
 
+## Scheduling
+
+Memory Vault runs nothing on a timer by default. The scheduler is **off unless
+you start `memory-vault scheduler`**, and it does nothing until you add a
+schedule. The API and `scripts/start.sh` never start it.
+
+```bash
+# Add a schedule (the command line is the only way to create one)
+memory-vault schedule add nightly-purge --cron "0 3 * * *" --op purge-forgotten --older-than 30
+memory-vault schedule add warm --cron "*/30 * * * *" --op warm-index
+memory-vault schedule list
+memory-vault schedule remove warm
+
+# Run the scheduler (until SIGTERM or Ctrl-C)
+memory-vault scheduler
+```
+
+With Docker, the scheduler is a service under the `scheduler` profile, so a
+plain `docker compose up` does not start it:
+
+```bash
+docker compose --profile scheduler up -d
+docker compose exec app memory-vault schedule add nightly-purge --cron "0 3 * * *" --op purge-forgotten
+```
+
+What to know:
+
+- **Operations.** Two, from a fixed list: `purge-forgotten` and `warm-index`.
+  A schedule cannot run anything else.
+- **UTC only.** Cron expressions are read as UTC. Translate your local time yourself.
+- **Cron syntax.** Standard 5 fields: minute, hour, day of month, month, day of
+  week. Six or seven fields, `@daily`-style nicknames, and the extensions `L`,
+  `#`, `H` and `R` (random) are rejected, as is an expression that can never match
+  (`0 0 30 2 *`). When both the day of month and the day of week are set, a day
+  matching either one fires, as in standard cron: `0 0 13 * 5` runs on the
+  13th and on every Friday.
+- **Scheduled purges keep at least 7 days** of forgotten memories. `--older-than`
+  takes 7 to 3650 days (default 30), and there is no way to go lower. Manual
+  `memory-vault purge-forgotten` and the MCP tool are unchanged.
+- **Missed runs are skipped, not caught up.** If the scheduler was stopped
+  while a schedule came due, it fires once when the scheduler starts again,
+  then carries on from the next slot.
+- **One scheduler at a time.** A second scheduler against the same database
+  exits with an error. A scheduler that loses its database connection exits
+  too, and the Docker service restarts it.
+- **A broken schedule is disabled.** A row that was edited into something
+  invalid is not retried every few seconds: it is disabled and marked failed.
+  `memory-vault schedule list` shows each schedule's next run, last status and
+  last result (for a purge, how many were removed and how many remain).
+
+---
+
 ## Performance Tuning
 
 Memory Vault ships with `maintenance_work_mem = 1 GB` as the default in the bundled `docker-compose.yml`. The stock PostgreSQL default is 64 MB, which makes HNSW index builds on pgvector painfully slow once your corpus grows past a few thousand chunks.

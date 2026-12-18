@@ -5,10 +5,12 @@ Purging forgotten memories.
 nothing ever removed it afterwards. A vault that is edited often accumulated one
 dead row per edit, forever, because editing a memory means forget + remember.
 
-`purge_forgotten` is the deliberate other half. It is never automatic: Memory
-Vault runs no timer, so deleting someone's notes is something they asked for
-rather than something that happened while they were not looking. The age filter
-is what keeps a purge run safe right after an accidental forget.
+`purge_forgotten` is the deliberate other half. Nothing runs it unless you ask:
+Memory Vault runs no timer unless you start `memory-vault scheduler` and add a
+purge schedule, and a scheduled purge keeps at least 7 days. Deleting someone's
+notes is something they asked for rather than something that happened while they
+were not looking. The age filter is what keeps a purge run safe right after an
+accidental forget.
 """
 
 from __future__ import annotations

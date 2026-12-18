@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **An opt-in scheduler.** `memory-vault scheduler` fires cron schedules for
+  two of Memory Vault's own operations, `purge-forgotten` and `warm-index`.
+  It is off by default: nothing runs until you start it and add a schedule with
+  `memory-vault schedule add`, and `schedule list` and `schedule remove` manage
+  them. Cron is standard 5-field, in UTC. Missed runs are skipped, not caught
+  up, and a second scheduler against the same database exits.
+  - A scheduled purge keeps at least 7 days of forgotten memories, with no way
+    to lower it. Manual purges over the CLI and MCP are unchanged.
+  - Schedules can only be created from the command line, not over REST or MCP.
+  - In Docker it is a `scheduler` service under a compose profile, so
+    `docker compose up` does not start it. It publishes no port and runs no
+    migrations.
+  - New dependencies: `croniter`, for cron parsing, and the two packages it needs,
+    `python-dateutil` and `tzdata`, each with a version range. The parser and the loop are
+    adapted from The Brain (MIT): https://github.com/MihaiBuilds/the-brain
+  - Migration `010_schedules.sql` adds the `schedules` table.
+- `docs/threat-model.md` has a section on the scheduler.
+
 ## [1.7.0] — 2026-11-16
 
 MCP clients that speak only Streamable HTTP can now connect. The HTTP transport

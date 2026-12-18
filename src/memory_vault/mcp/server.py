@@ -50,6 +50,10 @@ from memory_vault.models.db import (  # noqa: E402
 )
 from memory_vault.services.embedding import MODEL_NAME, embed  # noqa: E402
 from memory_vault.services.ingestion import _run_extraction  # noqa: E402
+from memory_vault.services.maintenance import (  # noqa: E402
+    DEFAULT_PURGE_AGE_DAYS,
+    purge_forgotten_memories,
+)
 from memory_vault.services.search import (  # noqa: E402
     hybrid_search,
     log_query,
@@ -540,8 +544,6 @@ async def forget(chunk_id: str) -> str:
 # Tool: purge_forgotten
 # ---------------------------------------------------------------------------
 
-DEFAULT_PURGE_AGE_DAYS = 30
-
 
 @mcp.tool()
 async def purge_forgotten(older_than_days: int = DEFAULT_PURGE_AGE_DAYS) -> str:
@@ -552,9 +554,10 @@ async def purge_forgotten(older_than_days: int = DEFAULT_PURGE_AGE_DAYS) -> str:
     stays, so it can be recovered. Nothing removed it afterwards, so a vault
     that is edited often accumulated one dead row per edit forever.
 
-    This is the deliberate, irreversible half. It is never automatic — there is
-    no timer that quietly deletes your memories — and it only touches memories
-    already marked forgotten, never active ones.
+    This is the deliberate, irreversible half. Nothing runs it unless you ask:
+    there is no timer unless you start `memory-vault scheduler` and add a
+    purge schedule yourself, and a scheduled purge keeps at least 7 days. It
+    only touches memories already marked forgotten, never active ones.
 
     Args:
         older_than_days: Only purge memories forgotten at least this many days
@@ -569,26 +572,13 @@ async def purge_forgotten(older_than_days: int = DEFAULT_PURGE_AGE_DAYS) -> str:
         return _dumps({"success": False, "error": "older_than_days cannot be negative."})
 
     try:
-        # Graph rows clean themselves up: entity_mentions.chunk_id and
-        # relationships.chunk_id are both ON DELETE CASCADE.
-        purged = await execute_query(
-            """DELETE FROM chunks
-               WHERE (metadata->>'forgotten')::boolean IS TRUE
-                 AND (metadata->>'forgotten_at')::timestamptz
-                     <= now() - make_interval(days => %s)""",
-            (older_than_days,),
-        )
-
-        remaining = await fetch_one(
-            """SELECT COUNT(*) AS n FROM chunks
-               WHERE (metadata->>'forgotten')::boolean IS TRUE"""
-        )
+        counts = await purge_forgotten_memories(older_than_days)
 
         return _dumps(
             {
                 "success": True,
-                "purged": purged,
-                "remaining": int(remaining["n"]) if remaining else 0,
+                "purged": counts["purged"],
+                "remaining": counts["remaining"],
                 "older_than_days": older_than_days,
             }
         )
