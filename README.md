@@ -714,7 +714,7 @@ What to know:
 - **UTC only.** Cron expressions are read as UTC. Translate your local time yourself.
 - **Cron syntax.** Standard 5 fields: minute, hour, day of month, month, day of
   week. Six or seven fields, `@daily`-style nicknames, and the extensions `L`,
-  `#` and `H` are rejected, as is an expression that can never match
+  `#`, `H` and `R` (random) are rejected, as is an expression that can never match
   (`0 0 30 2 *`). When both the day of month and the day of week are set, a day
   matching either one fires, as in standard cron: `0 0 13 * 5` runs on the
   13th and on every Friday.

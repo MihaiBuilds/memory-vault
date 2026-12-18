@@ -13,7 +13,9 @@ form is rejected here so a schedule means what it looks like it means:
 
 - 6 and 7 fields (seconds, years): minute granularity only;
 - ``@daily`` style nicknames: they are one field, not five;
-- ``L``, ``#`` and ``H``: croniter extensions with no meaning in standard cron;
+- ``L``, ``#``, ``H`` and ``R``: croniter extensions with no meaning in standard
+  cron. ``H`` is a hashed value and ``R`` a random one, so a schedule using
+  either would fire at a different time every time it is read;
 - an expression that never matches, such as ``0 0 30 2 *``.
 
 All times are UTC. When both day-of-month and day-of-week are restricted, a day
@@ -32,9 +34,9 @@ class InvalidCronError(ValueError):
     """Raised when a cron expression cannot be parsed, or is not plain 5-field cron."""
 
 
-# L, # and H are croniter extensions. A bare letter L or H is one of them,
-# whereas the same letters inside a month or weekday name (jul, thu) are not.
-_EXTENSION = re.compile(r"#|(?<![A-Za-z])[LlHh](?![A-Za-z])")
+# L, #, H and R are croniter extensions. A bare letter L, H or R is one of them,
+# whereas the same letters inside a month or weekday name (jul, thu, mar) are not.
+_EXTENSION = re.compile(r"#|(?<![A-Za-z])[LlHhRr](?![A-Za-z])")
 
 
 class CronExpression:
@@ -63,7 +65,7 @@ class CronExpression:
 
         if _EXTENSION.search(stripped):
             raise InvalidCronError(
-                f"L, # and H are not supported in cron expressions; got: {expression!r}"
+                f"L, #, H and R are not supported in cron expressions; got: {expression!r}"
             )
 
         parsed = cls(stripped)

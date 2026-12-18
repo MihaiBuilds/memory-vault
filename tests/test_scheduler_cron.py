@@ -59,6 +59,11 @@ class TestParse:
             "0 0 * * 5#2",  # second Friday
             "0 0 * * 5L",  # last Friday
             "H * * * *",  # hashed value, needs a hash id
+            "R * * * *",  # random value: a different fire time at every parse
+            "0 R * * *",
+            "0 0 * * R",
+            "R(0-30) * * * *",
+            "0 0 * * r",
         ],
     )
     def test_rejects_croniter_extensions(self, expression):
@@ -68,6 +73,7 @@ class TestParse:
     def test_names_for_months_and_weekdays_are_still_accepted(self):
         """The extension check must not trip on 'thu' or 'jul', which contain h and l."""
         CronExpression.parse("0 0 * jul thu")
+        CronExpression.parse("0 0 * mar sat")  # no stray r or h either
 
 
 class TestNextFire:
