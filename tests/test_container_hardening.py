@@ -207,5 +207,26 @@ class TestSchedulerService:
         """Losing the lock connection exits non-zero; this is what starts it again."""
         assert scheduler.get("restart") in {"unless-stopped", "always", "on-failure"}
 
+    def test_it_shares_the_apps_database_settings_by_anchor(self, scheduler):
+        """
+        If an operator moves `app` to a least-privilege login by editing its
+        DB_USER, the scheduler must follow. Two hand-copied blocks let it stay
+        on the bootstrap user, which owns the database.
+        """
+        text = (REPO / "docker-compose.yml").read_text()
+        assert text.count("&db-env") == 1
+        assert text.count("*db-env") == 2, "both app and scheduler must merge the shared block"
+
+        services = _compose()["services"]
+        for key in ("DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"):
+            assert scheduler["environment"][key] == services["app"]["environment"][key]
+
+    def test_the_shared_block_holds_no_migration_credential(self):
+        """The app's commented-out migration example must stay out of anything shared."""
+        text = (REPO / "docker-compose.yml").read_text()
+        start = text.index("x-db-env:")
+        end = text.index("services:")
+        assert "DB_MIGRATION" not in text[start:end]
+
     def test_it_runs_the_same_image_tag_as_the_app(self, scheduler):
         assert scheduler["image"] == _compose()["services"]["app"]["image"]
