@@ -49,16 +49,41 @@ MAX_ERROR_LENGTH = 300
 # A fixed key, so every scheduler against one database contends for one lock.
 ADVISORY_LOCK_KEY = 0x4D56534348  # "MVSCH"
 
-# Anything that looks like a connection string or a password setting.
+# Anything that looks like a connection string, a password setting or a token.
 _URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
-_PASSWORD = re.compile(r"(?i)\b(password|passwd|pwd)\s*=\s*\S+")
+_BEARER = re.compile(r"(?i)\bbearer\s+\S+")
+# A secret-looking key, an optional closing quote, `=` or `:`, then the value:
+# quoted (it may hold spaces, as libpq conninfo does) or a bare word. No leading
+# word boundary, so PGPASSWORD is caught as well as password.
+_SECRET_SETTING = re.compile(
+    r"""(?ix)
+    (password|passwd|pwd|secret|token|api[_-]?key|authorization)
+    (["']?\s*[:=]\s*)
+    ('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\S+)
+    """
+)
 
 
 def shorten_error(error: object) -> str:
-    """Return `error` as text safe to store: no connection string, bounded length."""
+    """Return `error` as text safe to store or log: no secrets, bounded length."""
     text = _URL.sub("[redacted]", str(error))
-    text = _PASSWORD.sub(r"\1=[redacted]", text)
+    text = _BEARER.sub("Bearer [redacted]", text)
+    text = _SECRET_SETTING.sub(r"\1\2[redacted]", text)
     return text[:MAX_ERROR_LENGTH]
+
+
+def _log_failure(message: str, error: object, *args: object) -> None:
+    """Log `message` with the redacted text of `error`.
+
+    The traceback is attached only when DEBUG logging is on: it carries the raw
+    exception message, which `shorten_error` exists to keep out of the log file.
+    """
+    logger.error(
+        message + ": %s",
+        *args,
+        shorten_error(error),
+        exc_info=error if logger.isEnabledFor(logging.DEBUG) else None,
+    )
 
 
 async def _due_schedules(now: datetime) -> list[dict[str, Any]]:
@@ -74,7 +99,7 @@ async def _due_schedules(now: datetime) -> list[dict[str, Any]]:
 
 async def _disable(name: str, now: datetime, reason: str) -> None:
     """Take a broken row out of rotation and record why. It will not fire again."""
-    logger.warning("Schedule %r disabled: %s", name, reason)
+    logger.warning("Schedule %r disabled: %s", name, shorten_error(reason))
     await execute_query(
         """UPDATE schedules
            SET enabled = false, last_run_at = %s, last_status = 'failed', last_error = %s
@@ -120,7 +145,7 @@ async def _fire_one(schedule: dict[str, Any], now: datetime) -> None:
                 else "operation returned no result"
             )
     except Exception as exc:
-        logger.exception("Schedule %r: %s failed", name, operation_name)
+        _log_failure("Schedule %r: %s failed", exc, name, operation_name)
         status = "failed"
         error = shorten_error(f"{type(exc).__name__}: {exc}")
 
@@ -158,10 +183,10 @@ async def tick(now: datetime) -> None:
     for schedule in await _due_schedules(now):
         try:
             await _fire_one(schedule, now)
-        except Exception:
+        except Exception as exc:
             # Bookkeeping failed (a database hiccup). Keep the loop alive; the
             # row stays due and is looked at again on the next tick.
-            logger.exception("Unexpected error handling schedule %r", schedule["name"])
+            _log_failure("Unexpected error handling schedule %r", exc, schedule["name"])
 
 
 async def acquire_lock() -> psycopg.AsyncConnection | None:
@@ -243,8 +268,8 @@ async def run_scheduler(
 
             try:
                 await tick(datetime.now(UTC))
-            except Exception:
-                logger.exception("Scheduler tick raised; continuing")
+            except Exception as exc:
+                _log_failure("Scheduler tick raised; continuing", exc)
 
             try:
                 # Sleep on the stop event so a signal wakes us at once.

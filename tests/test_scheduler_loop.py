@@ -279,6 +279,108 @@ class TestErrorText:
         assert "postgresql://" not in error
 
 
+SECRET_FORMS = [
+    "dbname=x password='hunter2 two words' host=db",
+    'password="hunter2 two words"',
+    "PGPASSWORD=hunter2 psql failed",
+    "password: hunter2",
+    'config {"password": "hunter2"} rejected',
+    "token=hunter2",
+    "secret=hunter2",
+    "api_key=hunter2",
+    "api-key: hunter2",
+    "Authorization: Bearer hunter2",
+    "sent bearer hunter2 to host",
+    "postgresql://memory_vault:hunter2@db:5432/memory_vault",
+]
+
+
+class TestRedaction:
+    @pytest.mark.parametrize("text", SECRET_FORMS)
+    def test_no_secret_survives(self, text):
+        shortened = loop.shorten_error(text)
+
+        for word in ("hunter2", "two", "words"):
+            assert word not in shortened, shortened
+
+    def test_ordinary_text_is_left_alone(self):
+        text = "connection refused: is the server running on host db?"
+
+        assert loop.shorten_error(text) == text
+
+
+class TestLogsAreRedactedToo:
+    """
+    The database column was redacted from the start. The log file is the other
+    place an error lands, and it sits on a volume the app shares.
+    """
+
+    LEAK = "failed for postgresql://memory_vault:hunter2@db/x password=hunter2"
+
+    def _assert_clean(self, caplog):
+        assert "hunter2" not in caplog.text
+        for record in caplog.records:
+            assert "hunter2" not in record.getMessage()
+            assert record.exc_info is None, "tracebacks carry the raw message"
+
+    async def test_a_failing_operation_does_not_log_the_secret(self, recorder, caplog):
+        recorder(error=RuntimeError(self.LEAK))
+        await _insert()
+
+        with caplog.at_level(logging.INFO):
+            await loop.tick(NOW)
+
+        self._assert_clean(caplog)
+        assert caplog.records, "the failure should still be logged"
+
+    async def test_a_disabled_row_does_not_log_the_secret(self, caplog, monkeypatch):
+        await _insert(cron="nope", next_run_at=PAST)
+
+        def _explode(expression):
+            raise ValueError(self.LEAK)
+
+        monkeypatch.setattr(loop.CronExpression, "parse", staticmethod(_explode))
+
+        with caplog.at_level(logging.INFO):
+            await loop.tick(NOW)
+
+        self._assert_clean(caplog)
+
+    async def test_an_error_in_the_bookkeeping_does_not_log_the_secret(self, caplog, monkeypatch):
+        await _insert(next_run_at=PAST)
+
+        async def _explode(schedule, now):
+            raise RuntimeError(self.LEAK)
+
+        monkeypatch.setattr(loop, "_fire_one", _explode)
+
+        with caplog.at_level(logging.INFO):
+            await loop.tick(NOW)
+
+        self._assert_clean(caplog)
+        assert caplog.records
+
+    async def test_a_failed_tick_in_the_run_loop_does_not_log_the_secret(self, caplog, monkeypatch):
+        import asyncio
+
+        async def _explode(now):
+            raise RuntimeError(self.LEAK)
+
+        monkeypatch.setattr(loop, "tick", _explode)
+        stop = asyncio.Event()
+
+        with caplog.at_level(logging.INFO):
+            task = asyncio.create_task(
+                loop.run_scheduler(poll_interval=0.01, stop=stop, install_signal_handlers=False)
+            )
+            await asyncio.sleep(0.2)
+            stop.set()
+            await asyncio.wait_for(task, timeout=5)
+
+        self._assert_clean(caplog)
+        assert any("tick" in r.getMessage().lower() for r in caplog.records)
+
+
 class TestPurgeThroughTheLoop:
     async def test_a_successful_purge_stores_counts_and_logs_one_line(self, caplog):
         old = await _forgotten_chunk(days_ago=60)
