@@ -27,6 +27,8 @@ dependencies = [
     "pydantic>=2.14.4,<3",
     "spacy>=3.8.21,<4",
     "structlog>=26.1.0,<27",
+    # Cron parsing for the opt-in scheduler (memory-vault scheduler).
+    "croniter>=7.0.0,<8",
 ]
 
 [project.optional-dependencies]

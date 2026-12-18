@@ -10,6 +10,10 @@ Usage:
     memory-vault token create <name>
     memory-vault token revoke <prefix>
     memory-vault token list
+    memory-vault schedule add <name> --cron "<5 fields>" --op <operation> [--older-than N]
+    memory-vault schedule list
+    memory-vault schedule remove <name>
+    memory-vault scheduler
 """
 
 from __future__ import annotations
@@ -17,9 +21,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-import time
 
 from memory_vault.logging_config import configure_logging
+from memory_vault.services.maintenance import WARM_INDEX_SQL  # noqa: F401  (tests read it from here)
 
 configure_logging()
 
@@ -102,6 +106,40 @@ def main() -> None:
 
     space_sub.add_parser("list", help="List existing spaces")
 
+    # schedule
+    p_schedule = sub.add_parser(
+        "schedule",
+        help="Manage schedules for the opt-in scheduler (UTC, 5-field cron)",
+    )
+    schedule_sub = p_schedule.add_subparsers(dest="schedule_cmd")
+
+    p_sched_add = schedule_sub.add_parser("add", help="Add a schedule")
+    p_sched_add.add_argument("name", help="Schedule name (lowercase, digits, hyphens; max 64)")
+    p_sched_add.add_argument("--cron", required=True, help='Five fields, UTC, e.g. "0 3 * * *"')
+    p_sched_add.add_argument(
+        "--op",
+        required=True,
+        help="Operation to run: purge-forgotten or warm-index",
+    )
+    p_sched_add.add_argument(
+        "--older-than",
+        default=None,
+        metavar="DAYS",
+        help="purge-forgotten only: purge memories forgotten at least this many days ago "
+        "(7 to 3650, default 30)",
+    )
+
+    schedule_sub.add_parser("list", help="List schedules")
+
+    p_sched_remove = schedule_sub.add_parser("remove", help="Remove a schedule")
+    p_sched_remove.add_argument("name", help="Schedule name")
+
+    # scheduler
+    sub.add_parser(
+        "scheduler",
+        help="Run the scheduler: fires due schedules until stopped (off unless you start it)",
+    )
+
     # diagnose
     p_diag = sub.add_parser(
         "diagnose",
@@ -149,18 +187,19 @@ def main() -> None:
             p_space.print_help()
             sys.exit(1)
         asyncio.run(_cmd_space(args))
+    elif args.command == "schedule":
+        if not args.schedule_cmd:
+            p_schedule.print_help()
+            sys.exit(1)
+        asyncio.run(_cmd_schedule(args))
+    elif args.command == "scheduler":
+        sys.exit(asyncio.run(_cmd_scheduler()))
     elif args.command == "diagnose":
         from pathlib import Path
 
         from memory_vault.diagnose import cli_diagnose
 
         cli_diagnose(Path(args.out_dir) if args.out_dir else None)
-
-
-# Named rather than inlined so the test can EXPLAIN the exact statement the
-# command runs. Asserting on a copy of the SQL would keep passing if this one
-# stopped using the index.
-WARM_INDEX_SQL = "SELECT id FROM chunks ORDER BY embedding <=> %s::vector LIMIT 1"
 
 
 async def _cmd_warm_index() -> None:
@@ -179,8 +218,8 @@ async def _cmd_warm_index() -> None:
     refuses to start because an optimisation did not work is worse than a
     slightly slow first query. `scripts/start.sh` relies on that.
     """
-    from memory_vault.config import settings
-    from memory_vault.models.db import close_pool, fetch_all, init_pool
+    from memory_vault.models.db import close_pool, init_pool
+    from memory_vault.services.maintenance import warm_index
 
     try:
         await init_pool()
@@ -189,10 +228,7 @@ async def _cmd_warm_index() -> None:
         return
 
     try:
-        zero_vector = "[" + ",".join(["0"] * settings.embedding_dimensions) + "]"
-        start = time.perf_counter()
-        await fetch_all(WARM_INDEX_SQL, (zero_vector,))
-        elapsed_ms = int((time.perf_counter() - start) * 1000)
+        elapsed_ms = await warm_index()
         print(f"Vector index warmed in {elapsed_ms} ms.")
     except Exception as e:
         print(f"Index warm-up skipped: {e}")
@@ -205,13 +241,13 @@ async def _cmd_purge_forgotten(older_than_days: int) -> None:
 
     Exposed on the CLI as well as over MCP so an operator can schedule it —
     their cron, their retention policy, their machine. Memory Vault runs no
-    timer of its own; deleting someone's notes should be something they asked
-    for, not something that happens while they are not looking.
+    timer unless you start one (`memory-vault scheduler`, off by default, and
+    a scheduled purge keeps at least 7 days); deleting someone's notes should
+    be something they asked for, not something that happens while they are
+    not looking.
     """
-    import json
-
-    from memory_vault.mcp.server import purge_forgotten
     from memory_vault.models.db import close_pool, init_pool
+    from memory_vault.services.maintenance import purge_forgotten_memories
 
     if older_than_days < 0:
         print("--older-than cannot be negative.")
@@ -219,9 +255,10 @@ async def _cmd_purge_forgotten(older_than_days: int) -> None:
 
     await init_pool()
     try:
-        result = json.loads(await purge_forgotten(older_than_days=older_than_days))
-        if not result.get("success"):
-            print(f"Purge failed: {result.get('error', 'unknown error')}")
+        try:
+            result = await purge_forgotten_memories(older_than_days)
+        except Exception as e:
+            print(f"Purge failed: {e}")
             sys.exit(1)
         print(
             f"Purged {result['purged']} memory(ies) forgotten more than "
@@ -404,6 +441,64 @@ async def _cmd_space(args) -> None:
             print(f"{'NAME':<20} {'CHUNKS':<8} DESCRIPTION")
             for r in rows:
                 print(f"{r['name']:<20} {r['chunks']:<8} {r['description'] or ''}")
+    finally:
+        await close_pool()
+
+
+def _format_schedule_result(result) -> str:
+    if not result:
+        return "-"
+    return " ".join(f"{k}={v}" for k, v in result.items() if k != "success")
+
+
+async def _cmd_schedule(args) -> None:
+    from memory_vault.models.db import close_pool, init_pool
+    from memory_vault.scheduler import schedules
+
+    await init_pool()
+    try:
+        if args.schedule_cmd == "add":
+            try:
+                row = await schedules.add_schedule(args.name, args.cron, args.op, args.older_than)
+            except schedules.ScheduleError as e:
+                print(f"Schedule not added: {e}")
+                sys.exit(1)
+            print(f"Schedule added: {row['name']} (next run {str(row['next_run_at'])[:19]} UTC)")
+        elif args.schedule_cmd == "remove":
+            if await schedules.remove_schedule(args.name):
+                print(f"Schedule removed: {args.name}")
+            else:
+                print(f"No schedule named: {args.name}")
+                sys.exit(1)
+        elif args.schedule_cmd == "list":
+            rows = await schedules.list_schedules()
+            if not rows:
+                print("No schedules yet. Add one with: memory-vault schedule add --help")
+                return
+            print(
+                f"{'NAME':<20} {'CRON (UTC)':<16} {'OPERATION':<16} {'AGE(d)':<7} "
+                f"{'NEXT RUN':<20} {'ENABLED':<8} {'LAST':<8} LAST RESULT"
+            )
+            for r in rows:
+                age = "-" if r["purge_age_days"] is None else str(r["purge_age_days"])
+                last = r["last_status"] or "-"
+                result = _format_schedule_result(r["last_result"])
+                print(
+                    f"{r['name']:<20} {r['cron_expression']:<16} {r['operation']:<16} "
+                    f"{age:<7} {str(r['next_run_at'])[:19]:<20} "
+                    f"{'yes' if r['enabled'] else 'no':<8} {last:<8} {result}"
+                )
+    finally:
+        await close_pool()
+
+
+async def _cmd_scheduler() -> int:
+    from memory_vault.models.db import close_pool, init_pool
+    from memory_vault.scheduler.loop import run_scheduler
+
+    await init_pool()
+    try:
+        return await run_scheduler()
     finally:
         await close_pool()
 
