@@ -68,7 +68,7 @@ class TestReadmeScheduling:
         assert "second scheduler" in self.section
 
     def test_documents_the_cron_forms_that_are_not_accepted(self):
-        for needle in ("5 fields", "l", "#"):
+        for needle in ("5 fields", "`l`", "`#`", "`h`", "`r`"):
             assert needle in self.section
         assert "either" in self.section, "the day-of-month / day-of-week OR rule"
 
@@ -109,3 +109,13 @@ def test_changelog_unreleased_names_the_opt_in():
 def test_the_old_changelog_history_is_left_alone():
     text = (REPO / "CHANGELOG.md").read_text()
     assert "Memory Vault runs no timer, so nothing" in text
+
+
+def test_croniter_and_what_it_pulls_in_are_pinned_to_a_range():
+    """
+    croniter declares python-dateutil with no bound, and dateutil 4 pulls in
+    tzdata. A bound on each keeps a surprise major release out of an install.
+    """
+    text = (REPO / "pyproject.toml").read_text()
+    for requirement in ('"croniter>=7.0.0,<8"', '"python-dateutil>=4.0.0,<5"', '"tzdata>=2026.6"'):
+        assert requirement in text, requirement

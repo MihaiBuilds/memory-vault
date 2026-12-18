@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - In Docker it is a `scheduler` service under a compose profile, so
     `docker compose up` does not start it. It publishes no port and runs no
     migrations.
-  - New dependency: `croniter`, for cron parsing. The parser and the loop are
+  - New dependencies: `croniter`, for cron parsing, and the two packages it needs,
+    `python-dateutil` and `tzdata`, each with a version range. The parser and the loop are
     adapted from The Brain (MIT): https://github.com/MihaiBuilds/the-brain
   - Migration `010_schedules.sql` adds the `schedules` table.
 - `docs/threat-model.md` has a section on the scheduler.

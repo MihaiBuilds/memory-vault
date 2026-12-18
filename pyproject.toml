@@ -29,6 +29,10 @@ dependencies = [
     "structlog>=26.1.0,<27",
     # Cron parsing for the opt-in scheduler (memory-vault scheduler).
     "croniter>=7.0.0,<8",
+    # croniter's own dependency, which it leaves unbounded, and the one that
+    # dateutil 4 needs for time zone data.
+    "python-dateutil>=4.0.0,<5",
+    "tzdata>=2026.6",
 ]
 
 [project.optional-dependencies]
