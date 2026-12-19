@@ -147,7 +147,7 @@ with `k = 60` (Cormack et al. 2009 default). Higher score wins. Documents found 
 For each query:
 1. **Query enrichment** — up to 3 query variations are generated using the embedding model's WordPiece tokenizer to extract key technical terms. Improves recall without losing precision.
 2. **Vector branch** — embed the query, run HNSW similarity search, take top 50.
-3. **Keyword branch** — `plainto_tsquery` against `content_tsv`, take top 50 by `ts_rank_cd`.
+3. **Keyword branch** — `plainto_tsquery` against `content_tsv`, take top 50 by `ts_rank`.
 4. **RRF merge** — `UNION ALL` both ranked lists, sum `1/(60+rank)` per chunk, return top K (default K=20).
 
 The same engine powers the REST `/api/search`, MCP `recall`, and the dashboard's Search and Chat pages — there's no second retrieval implementation.
