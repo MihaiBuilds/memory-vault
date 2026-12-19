@@ -7,7 +7,7 @@ name: Leak gate
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
     types: [opened, edited, reopened, synchronize]
   issues:
     types: [opened, edited]
