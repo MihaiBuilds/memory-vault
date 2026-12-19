@@ -112,8 +112,33 @@ class TestQueryBehaviour:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "query",
-        ["a & b", "a | b", "!a", "vec:*", "(a", "a)", "it's", "foo' & bar", "a & | ! ( ) ' :*"],
+        [
+            "a & b",
+            "a | b",
+            "!a",
+            "vec:*",
+            "(a",
+            "a)",
+            "it's",
+            "foo' & bar",
+            "a & | ! ( ) ' :*",
+            "vector\\search",
+            "vector\x00search",
+        ],
     )
     async def test_query_operators_raise_no_exception(self, query):
         await _add_chunk("Notes on tuning vector search in PostgreSQL.")
         await _keyword_ids(query)
+
+    @pytest.mark.asyncio
+    async def test_nul_byte_acts_as_a_word_break(self):
+        target = await _add_chunk("Notes on tuning vector search in PostgreSQL.")
+        assert await _keyword_ids("vector\x00search") == {target}
+
+    @pytest.mark.asyncio
+    async def test_hybrid_search_survives_a_nul_byte(self):
+        stored = await _add_chunk(
+            "Notes on tuning vector search in PostgreSQL.", with_embedding=True
+        )
+        results, _variations, _ms = await hybrid_search("vector\x00search")
+        assert [str(r.chunk_id) for r in results] == [stored]

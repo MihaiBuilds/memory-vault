@@ -14,6 +14,7 @@ import logging
 import re
 import string
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -543,8 +544,10 @@ def _build_tsquery(query_text: str) -> str | None:
     ANDs the terms. It is never passed to `to_tsquery`, so characters such as
     `&`, `|`, `!` and `:*` cannot act as operators or cause a syntax error.
     """
+    # Control characters (including NUL, which Postgres rejects) count as spaces.
+    cleaned = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in query_text)
     terms = []
-    for word in query_text.split():
+    for word in cleaned.split():
         core = word.strip(string.punctuation)
         if not any(ch.isalnum() for ch in core):
             continue
