@@ -43,7 +43,7 @@ class TestBuildTsquery:
         assert "PostgreSQL" in result
         assert "vector" in result
         assert "search" in result
-        assert "&" in result
+        assert result.split() == ["PostgreSQL", "vector", "search"]
 
     def test_stop_words_filtered(self):
         result = _build_tsquery("what is the best database")
