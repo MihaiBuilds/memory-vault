@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
   schedule:
     # Weekly Monday 04:17 UTC — odd minute to avoid GitHub-wide cron stampede.
     - cron: "17 4 * * 1"
