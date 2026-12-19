@@ -405,36 +405,7 @@ async def hybrid_search(
 
     # --- Arm 2: Full-text search ---
 
-    fts_rows: list[dict] = []
-    tsquery = _build_tsquery(query_text)
-    if tsquery:
-        fts_where = list(base_where)
-        fts_where.append("c.content_tsv @@ to_tsquery('english', %s)")
-        fts_where_sql = " AND ".join(fts_where)
-
-        fts_params: list[Any] = [tsquery, tsquery]
-        fts_params.extend(base_params)
-        fts_params.append(tsquery)
-        fts_params.append(vec_limit)
-
-        # nosec B608 — `fts_where_sql` extends `_build_where_clause` output
-        # with one literal template ("c.content_tsv @@ to_tsquery(...)") plus
-        # %s placeholders. User values are bound via parameters.
-        fts_sql = f"""
-            SELECT c.id AS chunk_id, c.content, c.speaker,
-                   c.source, c.created_at,
-                   ms.name AS space,
-                   c.metadata, c.importance,
-                   ts_rank(c.content_tsv, to_tsquery('english', %s)) AS fts_rank,
-                   ROW_NUMBER() OVER (
-                       ORDER BY ts_rank(c.content_tsv, to_tsquery('english', %s)) DESC
-                   ) AS rank
-            FROM chunks c
-            JOIN memory_spaces ms ON ms.id = c.space_id
-            WHERE {fts_where_sql}
-            LIMIT %s
-        """  # nosec B608
-        fts_rows = await fetch_all(fts_sql, tuple(fts_params))
+    fts_rows = await _keyword_search(query_text, base_where, base_params, vec_limit)
 
     # --- Merge via Reciprocal Rank Fusion ---
 
@@ -518,6 +489,46 @@ async def hybrid_search(
         )
 
     return results, variations, elapsed_ms
+
+
+async def _keyword_search(
+    query_text: str,
+    base_where: list[str],
+    base_params: list[Any],
+    limit: int,
+) -> list[dict]:
+    """Keyword arm of hybrid search: full-text match over `chunks.content_tsv`."""
+    fts_rows: list[dict] = []
+    tsquery = _build_tsquery(query_text)
+    if tsquery:
+        fts_where = list(base_where)
+        fts_where.append("c.content_tsv @@ to_tsquery('english', %s)")
+        fts_where_sql = " AND ".join(fts_where)
+
+        fts_params: list[Any] = [tsquery, tsquery]
+        fts_params.extend(base_params)
+        fts_params.append(tsquery)
+        fts_params.append(limit)
+
+        # nosec B608 — `fts_where_sql` extends `_build_where_clause` output
+        # with one literal template ("c.content_tsv @@ to_tsquery(...)") plus
+        # %s placeholders. User values are bound via parameters.
+        fts_sql = f"""
+            SELECT c.id AS chunk_id, c.content, c.speaker,
+                   c.source, c.created_at,
+                   ms.name AS space,
+                   c.metadata, c.importance,
+                   ts_rank(c.content_tsv, to_tsquery('english', %s)) AS fts_rank,
+                   ROW_NUMBER() OVER (
+                       ORDER BY ts_rank(c.content_tsv, to_tsquery('english', %s)) DESC
+                   ) AS rank
+            FROM chunks c
+            JOIN memory_spaces ms ON ms.id = c.space_id
+            WHERE {fts_where_sql}
+            LIMIT %s
+        """  # nosec B608
+        fts_rows = await fetch_all(fts_sql, tuple(fts_params))
+    return fts_rows
 
 
 def _build_tsquery(query_text: str) -> str | None:
