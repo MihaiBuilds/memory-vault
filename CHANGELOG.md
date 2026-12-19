@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.1] — 2026-12-20
+
+### Fixed
+
+- **Keyword search now finds exact identifiers, URLs, email addresses and
+  version numbers.** Searching for something like `src/memory_vault/services/search.py`,
+  `https://example.com/page`, `name@example.com` or `1.7.0` returned only what
+  the vector search happened to match, because the keyword search cut the query
+  apart at every punctuation mark while the index keeps each of these as one
+  piece. The query is now read with the same rules as the index. Searches with
+  plain words work as before, and every word must still match. Upgrading needs
+  no reindex or other action. Found by @hmodes.
+
 ## [1.7.0] — 2026-11-16
 
 MCP clients that speak only Streamable HTTP can now connect. The HTTP transport
