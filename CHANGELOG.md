@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.2] — 2026-12-20
+
+### Fixed
+
+- **The API server of the 1.7.1 Docker image failed to start. 1.7.2 fixes it.**
+  The API imports `httpx`, which Memory Vault never declared as a dependency.
+  It used to arrive through a spaCy dependency, `weasel`, until `weasel` 1.1.0
+  stopped bringing it in. The published `ghcr.io/mihaibuilds/memory-vault:1.7.1`
+  image was built with `weasel` 1.1.0, so its API exited at startup with
+  `ModuleNotFoundError: No module named 'httpx'`, and so did a pip install of
+  1.7.1 without extras. `httpx` is now a declared dependency. The stdio MCP
+  server and the `memory-vault-mcp` image were not affected. If you run 1.7.1,
+  move to 1.7.2; upgrading needs no other action. Found and fixed by @hmodes.
+
 ## [1.7.1] — 2026-12-20
 
 ### Fixed
