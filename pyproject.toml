@@ -27,13 +27,16 @@ dependencies = [
     "pydantic>=2.14.2,<3",
     "spacy>=3.8.18,<4",
     "structlog>=26.1.0,<27",
+    # api/routers/chat.py imports httpx at module load, so the API server cannot
+    # start without it. It used to arrive transitively (weasel, via spacy) until
+    # weasel 1.1.0 moved to httpx2, which installs a different module.
+    "httpx>=0.28.1,<1",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.0",
-    "httpx>=0.28.1",
     "ruff>=0.17.5",
     # Used by the container-hardening tests to read docker-compose.yml. It
     # arrives transitively today; declaring it means a dependency bump cannot
