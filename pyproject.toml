@@ -27,6 +27,10 @@ dependencies = [
     "pydantic>=2.14.4,<3",
     "spacy>=3.8.21,<4",
     "structlog>=26.1.0,<27",
+    # api/routers/chat.py imports httpx at module load, so the API server cannot
+    # start without it. It used to arrive transitively (weasel, via spacy) until
+    # weasel 1.1.0 moved to httpx2, which installs a different module.
+    "httpx>=0.29.0,<1",
     # Cron parsing for the opt-in scheduler (memory-vault scheduler).
     "croniter>=7.0.0,<8",
     # croniter's own dependency, which it leaves unbounded, and the one that
@@ -39,7 +43,6 @@ dependencies = [
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
-    "httpx>=0.29.0",
     "ruff>=0.17.7",
     # Used by the container-hardening tests to read docker-compose.yml. It
     # arrives transitively today; declaring it means a dependency bump cannot
