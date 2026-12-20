@@ -12,7 +12,9 @@ import asyncio
 import json
 import logging
 import re
+import string
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -405,36 +407,7 @@ async def hybrid_search(
 
     # --- Arm 2: Full-text search ---
 
-    fts_rows: list[dict] = []
-    tsquery = _build_tsquery(query_text)
-    if tsquery:
-        fts_where = list(base_where)
-        fts_where.append("c.content_tsv @@ to_tsquery('english', %s)")
-        fts_where_sql = " AND ".join(fts_where)
-
-        fts_params: list[Any] = [tsquery, tsquery]
-        fts_params.extend(base_params)
-        fts_params.append(tsquery)
-        fts_params.append(vec_limit)
-
-        # nosec B608 — `fts_where_sql` extends `_build_where_clause` output
-        # with one literal template ("c.content_tsv @@ to_tsquery(...)") plus
-        # %s placeholders. User values are bound via parameters.
-        fts_sql = f"""
-            SELECT c.id AS chunk_id, c.content, c.speaker,
-                   c.source, c.created_at,
-                   ms.name AS space,
-                   c.metadata, c.importance,
-                   ts_rank(c.content_tsv, to_tsquery('english', %s)) AS fts_rank,
-                   ROW_NUMBER() OVER (
-                       ORDER BY ts_rank(c.content_tsv, to_tsquery('english', %s)) DESC
-                   ) AS rank
-            FROM chunks c
-            JOIN memory_spaces ms ON ms.id = c.space_id
-            WHERE {fts_where_sql}
-            LIMIT %s
-        """  # nosec B608
-        fts_rows = await fetch_all(fts_sql, tuple(fts_params))
+    fts_rows = await _keyword_search(query_text, base_where, base_params, vec_limit)
 
     # --- Merge via Reciprocal Rank Fusion ---
 
@@ -520,13 +493,70 @@ async def hybrid_search(
     return results, variations, elapsed_ms
 
 
+async def _keyword_search(
+    query_text: str,
+    base_where: list[str],
+    base_params: list[Any],
+    limit: int,
+) -> list[dict]:
+    """Keyword arm of hybrid search: full-text match over `chunks.content_tsv`."""
+    fts_rows: list[dict] = []
+    tsquery = _build_tsquery(query_text)
+    if tsquery:
+        fts_where = list(base_where)
+        fts_where.append("c.content_tsv @@ plainto_tsquery('english', %s)")
+        fts_where_sql = " AND ".join(fts_where)
+
+        fts_params: list[Any] = [tsquery, tsquery]
+        fts_params.extend(base_params)
+        fts_params.append(tsquery)
+        fts_params.append(limit)
+
+        # nosec B608 — `fts_where_sql` extends `_build_where_clause` output
+        # with one literal template ("c.content_tsv @@ plainto_tsquery(...)") plus
+        # %s placeholders. User values are bound via parameters.
+        fts_sql = f"""
+            SELECT c.id AS chunk_id, c.content, c.speaker,
+                   c.source, c.created_at,
+                   ms.name AS space,
+                   c.metadata, c.importance,
+                   ts_rank(c.content_tsv, plainto_tsquery('english', %s)) AS fts_rank,
+                   ROW_NUMBER() OVER (
+                       ORDER BY ts_rank(c.content_tsv, plainto_tsquery('english', %s)) DESC
+                   ) AS rank
+            FROM chunks c
+            JOIN memory_spaces ms ON ms.id = c.space_id
+            WHERE {fts_where_sql}
+            LIMIT %s
+        """  # nosec B608
+        fts_rows = await fetch_all(fts_sql, tuple(fts_params))
+    return fts_rows
+
+
 def _build_tsquery(query_text: str) -> str | None:
-    """Build a PostgreSQL tsquery string. Uses & (AND) between terms."""
-    words = re.findall(r"[a-zA-Z0-9]+", query_text)
-    terms = [w for w in words if w.lower() not in _STOP_WORDS or w.isdigit()]
+    """Return the words to search for, or None when no usable word is left.
+
+    The query is split on whitespace only, so an email address, URL, file path
+    or version number stays in one piece, the way the index stores it. Words in
+    `_STOP_WORDS` are dropped (ignoring punctuation around them), and so are
+    pieces with no letter or digit. The result is plain text for
+    `plainto_tsquery`, which parses it with the same rules as the index and
+    ANDs the terms. It is never passed to `to_tsquery`, so characters such as
+    `&`, `|`, `!` and `:*` cannot act as operators or cause a syntax error.
+    """
+    # Control characters (including NUL, which Postgres rejects) count as spaces.
+    cleaned = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in query_text)
+    terms = []
+    for word in cleaned.split():
+        core = word.strip(string.punctuation)
+        if not any(ch.isalnum() for ch in core):
+            continue
+        if core.lower() in _STOP_WORDS:
+            continue
+        terms.append(word)
     if not terms:
         return None
-    return " & ".join(terms)
+    return " ".join(terms)
 
 
 async def log_query(
