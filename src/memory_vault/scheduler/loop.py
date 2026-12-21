@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import signal
 import sys
 from datetime import UTC, datetime
@@ -38,6 +37,7 @@ from psycopg.types.json import Jsonb
 
 from memory_vault.config import settings
 from memory_vault.models.db import execute_query, fetch_all
+from memory_vault.redaction import redact_secrets
 from memory_vault.scheduler import operations
 from memory_vault.scheduler.cron import CronExpression, InvalidCronError
 
@@ -49,27 +49,13 @@ MAX_ERROR_LENGTH = 300
 # A fixed key, so every scheduler against one database contends for one lock.
 ADVISORY_LOCK_KEY = 0x4D56534348  # "MVSCH"
 
-# Anything that looks like a connection string, a password setting or a token.
-_URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
-_BEARER = re.compile(r"(?i)\bbearer\s+\S+")
-# A secret-looking key, an optional closing quote, `=` or `:`, then the value:
-# quoted (it may hold spaces, as libpq conninfo does) or a bare word. No leading
-# word boundary, so PGPASSWORD is caught as well as password.
-_SECRET_SETTING = re.compile(
-    r"""(?ix)
-    (password|passwd|pwd|secret|token|api[_-]?key|authorization)
-    (["']?\s*[:=]\s*)
-    ('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\S+)
-    """
-)
-
 
 def shorten_error(error: object) -> str:
-    """Return `error` as text safe to store or log: no secrets, bounded length."""
-    text = _URL.sub("[redacted]", str(error))
-    text = _BEARER.sub("Bearer [redacted]", text)
-    text = _SECRET_SETTING.sub(r"\1\2[redacted]", text)
-    return text[:MAX_ERROR_LENGTH]
+    """Return `error` as text safe to store or log: no secrets, bounded length.
+
+    The rules live in `memory_vault.redaction`, shared with `memory-vault diagnose`.
+    """
+    return redact_secrets(str(error))[:MAX_ERROR_LENGTH]
 
 
 def _log_failure(message: str, error: object, *args: object) -> None:

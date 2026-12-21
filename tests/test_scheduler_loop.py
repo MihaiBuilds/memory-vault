@@ -443,3 +443,88 @@ async def _forgotten_chunk(days_ago: int) -> str:
 
 async def _exists(chunk_id: str) -> bool:
     return await fetch_one("SELECT 1 AS x FROM chunks WHERE id = %s", (chunk_id,)) is not None
+
+
+# ---------------------------------------------------------------------------
+# More forms a secret can take (the follow-ups to the first redaction pass)
+# ---------------------------------------------------------------------------
+
+SECRET = "s3cr3t-value"
+# 43 characters from the urlsafe alphabet, as the tail of an `mv_` token has:
+# one with a "-" in the first 5 and a "_" later, and one with neither.
+TOKEN_WITH_DASH = "mv_" + "ab-Cd" + "Xy_Zq" + "0123456789" * 3 + "abc"
+TOKEN_PLAIN = "mv_" + "AbCdEfGhIj" * 4 + "KlM"
+
+# (what the text holds, the pieces that must not survive)
+FORM_CASES = {
+    "authorization basic": (f"Authorization: Basic {SECRET}", [SECRET]),
+    "authorization token": (f"Authorization: Token {SECRET}", [SECRET]),
+    "authorization lower case": (f"authorization: basic {SECRET}", [SECRET]),
+    "mv token with - and _": (f"request used {TOKEN_WITH_DASH} twice", [TOKEN_WITH_DASH[3:]]),
+    "mv token with neither": (f"request used {TOKEN_PLAIN} twice", [TOKEN_PLAIN[3:]]),
+    "SECRET_KEY": (f"SECRET_KEY={SECRET}", [SECRET]),
+    "private_key": (f"private_key={SECRET}", [SECRET]),
+    "PRIVATE-KEY": (f"PRIVATE-KEY: {SECRET}", [SECRET]),
+    "passphrase": (f"passphrase={SECRET}", [SECRET]),
+    "credential": (f"credential={SECRET}", [SECRET]),
+    "DB_CREDENTIALS": (f"DB_CREDENTIALS={SECRET}", [SECRET]),
+    "unclosed single quote": (f"password='{SECRET} more words", [SECRET, "more", "words"]),
+    "unclosed double quote": (f'password="{SECRET} more words', [SECRET, "more", "words"]),
+    "escaped quotes in json": ('{\\"password\\": \\"' + SECRET + '\\"}', [SECRET]),
+    "escaped single quotes": (f"password=\\'{SECRET}\\'", [SECRET]),
+}
+
+
+class TestRedactionForms:
+    @pytest.mark.parametrize("name", FORM_CASES)
+    def test_the_secret_is_hidden(self, name):
+        text, pieces = FORM_CASES[name]
+
+        shortened = loop.shorten_error(text)
+
+        for piece in pieces:
+            assert piece not in shortened, shortened
+        # Not even in part: no 8-character run of the secret's own text survives.
+        for piece in pieces:
+            for i in range(0, len(piece) - 8):
+                assert piece[i : i + 8] not in shortened, shortened
+
+    def test_the_cap_still_holds_after_redaction(self):
+        text = f"password={SECRET} " + "x" * 1000
+
+        assert len(loop.shorten_error(text)) == loop.MAX_ERROR_LENGTH
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'relation "schedules" does not exist',
+            "connection refused",
+            "older_than_days must be an integer",
+            "tokenizer failed",
+            "the secretary was not in",
+        ],
+    )
+    def test_ordinary_text_is_not_over_redacted(self, text):
+        assert loop.shorten_error(text) == text
+
+
+class TestEveryFormStaysOutOfTheLog:
+    @pytest.mark.parametrize("name", FORM_CASES)
+    async def test_a_failing_operation_logs_no_secret(self, name, recorder, caplog):
+        text, pieces = FORM_CASES[name]
+        recorder(error=RuntimeError(text))
+        await _insert()
+
+        with caplog.at_level(logging.INFO):
+            await loop.tick(NOW)
+
+        assert caplog.records, "the failure should still be logged"
+        for record in caplog.records:
+            shown = record.getMessage() + " " + " ".join(str(a) for a in record.args or ())
+            for piece in pieces:
+                assert piece not in shown, shown
+        for piece in pieces:
+            assert piece not in caplog.text
+        row = await _row()
+        for piece in pieces:
+            assert piece not in (row["last_error"] or "")
