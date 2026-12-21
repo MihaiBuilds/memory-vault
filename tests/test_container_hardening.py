@@ -309,3 +309,68 @@ class TestTheDatabasePort:
         ports = _compose()["services"]["db"].get("ports") or []
 
         assert "127.0.0.1:5432:5432" in ports
+
+
+# ---------------------------------------------------------------------------
+# The import check inside the images
+# ---------------------------------------------------------------------------
+
+API_IMPORTS = [
+    "memory_vault.api.app",
+    "memory_vault.mcp.server",
+    "memory_vault.cli",
+    "memory_vault.scheduler.loop",
+    "memory_vault.api.server",
+]
+MCP_IMPORTS = ["memory_vault.mcp.server"]
+SPACY_CHECK = "_SPACY_READY"
+
+
+def _import_check_step(dockerfile: str) -> str:
+    """The one RUN instruction (continuations joined) that runs the import check."""
+    text = (REPO / dockerfile).read_text().replace("\\\n", " ")
+    steps = [ln for ln in text.splitlines() if ln.startswith("RUN ") and "python -I -c" in ln]
+    assert len(steps) == 1, f"{dockerfile} should have exactly one import-check step"
+    return steps[0]
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "imports"),
+    [("Dockerfile", API_IMPORTS), ("Dockerfile.mcp", MCP_IMPORTS)],
+)
+class TestTheImportCheck:
+    def test_it_runs_after_the_user_switch(self, dockerfile, imports):
+        lines = [ln.strip() for ln in _lines(dockerfile)]
+        user_at = max(i for i, ln in enumerate(lines) if ln.startswith("USER "))
+        step_at = next(i for i, ln in enumerate(lines) if "python -I -c" in ln)
+        assert step_at > user_at
+
+    def test_each_import_is_its_own_isolated_command(self, dockerfile, imports):
+        step = _import_check_step(dockerfile)
+        for module in imports:
+            assert f'python -I -c "import {module}"' in step, module
+
+    def test_a_failure_fails_the_build(self, dockerfile, imports):
+        assert "set -e" in _import_check_step(dockerfile)
+
+    def test_it_prints_what_was_installed(self, dockerfile, imports):
+        assert "pip freeze" in _import_check_step(dockerfile)
+
+    def test_it_asserts_the_spacy_model_loaded(self, dockerfile, imports):
+        step = _import_check_step(dockerfile)
+        assert SPACY_CHECK in step
+        assert "memory_vault.extraction.spacy_extractor" in step
+
+    def test_the_log_file_is_a_throwaway_set_for_this_step_only(self, dockerfile, imports):
+        step = _import_check_step(dockerfile)
+        text = (REPO / dockerfile).read_text()
+        assert "LOG_FILE=/tmp/" in step
+        assert "rm -f /tmp/" in step, "the throwaway file is deleted in the same step"
+        # Never in the image's environment: the running container logs where it did.
+        assert not any(
+            ln.strip().startswith("ENV") and "LOG_FILE" in ln for ln in text.splitlines()
+        )
+        assert "ENV LOG_FILE" not in text.replace("\\\n", " ")
+
+    def test_it_changes_no_ownership(self, dockerfile, imports):
+        assert "chown" not in _import_check_step(dockerfile)
