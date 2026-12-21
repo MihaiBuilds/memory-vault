@@ -12,6 +12,7 @@ Every refusal raises `ScheduleError` before anything is written.
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import UTC, datetime
 from typing import Any
 
@@ -36,6 +37,11 @@ _INTEGER = re.compile(r"[+-]?[0-9]+")
 # C0 and C1 control characters, including ESC, newline and DEL.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
+# Unicode categories that print nothing or move text around: Cf (right-to-left
+# override, zero width space, BOM, soft hyphen), Zl and Zp (line and paragraph
+# separators). The control characters above are category Cc.
+_INVISIBLE_CATEGORIES = frozenset({"Cf", "Zl", "Zp"})
+
 
 def printable(value: object) -> str:
     """Return `value` as text with control characters replaced, for the terminal.
@@ -43,7 +49,8 @@ def printable(value: object) -> str:
     Names are checked when a schedule is added, but a row edited in the database
     can hold anything, and `schedule list` prints what is stored.
     """
-    return _CONTROL.sub("?", str(value))
+    text = _CONTROL.sub("?", str(value))
+    return "".join("?" if unicodedata.category(c) in _INVISIBLE_CATEGORIES else c for c in text)
 
 
 class ScheduleError(ValueError):

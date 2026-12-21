@@ -22,6 +22,13 @@ from memory_vault.scheduler.operations import (
 )
 
 SCHEDULER_DIR = Path(operations.__file__).resolve().parent
+# The queries the scheduler runs live here, so the walk reads this file too.
+MAINTENANCE_FILE = SCHEDULER_DIR.parent / "services" / "maintenance.py"
+
+
+def _walked_files() -> list[Path]:
+    return [*sorted(SCHEDULER_DIR.glob("*.py")), MAINTENANCE_FILE]
+
 
 BANNED_MODULES = {
     "subprocess",
@@ -32,6 +39,7 @@ BANNED_MODULES = {
     "requests",
     "pty",
     "ctypes",
+    "multiprocessing",
 }
 BANNED_CALLS = {"eval", "exec", "compile", "getattr", "__import__"}
 BANNED_ATTRS = {"system", "popen"}
@@ -100,6 +108,9 @@ class TestTheBanTestCatchesWhatItShould:
             "getattr(object, 'x')",
             "import importlib",
             "import urllib.request",
+            "import multiprocessing",
+            "from multiprocessing import Process",
+            "import multiprocessing.pool",
             "from memory_vault.mcp import server",
             "import memory_vault.mcp.server",
         ],
@@ -125,7 +136,7 @@ class TestTheMapping:
         of these today; the test is what stops a later edit from adding one.
         """
         offences: list[str] = []
-        for path in sorted(SCHEDULER_DIR.glob("*.py")):
+        for path in _walked_files():
             offences += _offences(path.read_text(), path.name)
 
         assert offences == []
@@ -134,6 +145,11 @@ class TestTheMapping:
         """Guards the walk above against silently checking nothing."""
         names = {p.name for p in SCHEDULER_DIR.glob("*.py")}
         assert {"cron.py", "operations.py", "loop.py", "schedules.py"} <= names
+
+    def test_the_walk_also_reads_the_file_that_holds_the_queries(self):
+        walked = {p.name for p in _walked_files()}
+        assert "maintenance.py" in walked
+        assert MAINTENANCE_FILE.is_file()
 
 
 class TestPurgeArguments:

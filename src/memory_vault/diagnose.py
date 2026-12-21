@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from memory_vault.logging_config import get_log_file
+from memory_vault.redaction import MV_TOKEN, SECRET_KEY
 
 APP_LOG_TAIL_LINES = 1000
 DB_LOG_TAIL_LINES = 500
@@ -46,9 +47,17 @@ _REDACT_KEY_SUBSTRINGS = ("password", "secret", "token", "api_key", "apikey")
 
 # Regex sweeps applied line-by-line over log content.
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9_\-\.]+", re.IGNORECASE)
-_MV_TOKEN_RE = re.compile(r"mv_[A-Za-z0-9]{10,}")
+_MV_TOKEN_RE = MV_TOKEN
 _PASSWORD_KV_RE = re.compile(
-    r"((?:password|secret|token|api[_-]?key)[\"']?\s*[=:]\s*[\"']?)([^\"'\s,}]+)",
+    r"(" + SECRET_KEY + r"[\"']?\s*[=:]\s*[\"']?)([^\"'\s,}]+)",
+    re.IGNORECASE,
+)
+# Postgres logs a failed CREATE ROLE or ALTER ROLE with the statement text:
+# `PASSWORD 'value'`, the value in single or double quotes, a quote inside it
+# written twice. A value cut off before its closing quote hides the rest of the
+# line.
+_SQL_PASSWORD_RE = re.compile(
+    r"""(\bPASSWORD\s+)('(?:[^']|'')*'|"(?:[^"]|"")*"|['"].*$)""",
     re.IGNORECASE,
 )
 
@@ -56,6 +65,7 @@ _PASSWORD_KV_RE = re.compile(
 def _redact_line(line: str) -> str:
     line = _BEARER_RE.sub(r"\1***", line)
     line = _MV_TOKEN_RE.sub("mv_***", line)
+    line = _SQL_PASSWORD_RE.sub(r"\1***", line)
     line = _PASSWORD_KV_RE.sub(r"\1***", line)
     return line
 

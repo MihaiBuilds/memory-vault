@@ -5,17 +5,19 @@ from __future__ import annotations
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import field_validator
 
 from memory_vault.api.deps import require_token
 from memory_vault.api.schemas import (
     SearchHit,
     SearchQualityResponse,
-    SearchRequest,
     SearchResponse,
 )
+from memory_vault.api.schemas import SearchRequest as _SearchRequest
 from memory_vault.services.search import (
     SEARCH_QUALITY_WINDOW_HOURS,
     WEAK_MATCH_SIMILARITY,
+    clean_query_text,
     hybrid_search,
     log_query,
     parse_since,
@@ -24,6 +26,29 @@ from memory_vault.services.search import (
 )
 
 router = APIRouter(prefix="/api", tags=["search"], dependencies=[Depends(require_token)])
+
+
+# The request body, with a lone surrogate in `query` counted as a space.
+#
+# The request model rejects a lone surrogate, and the error it builds echoes the
+# input and cannot be encoded, so the client got a server error. The cleaning runs
+# before that check. The class keeps its name so the API documentation does not
+# change, and this is a comment, not a docstring, so /docs does not show it.
+# Text over the length limit is cleaned as a copy cut to one character past the
+# limit, so the work stays bounded, the text is still too long, and the length
+# check answers 422 (the error echo can then be encoded).
+QUERY_MAX_LENGTH = 8_000  # the same as `SearchRequest.query` in api/schemas.py
+
+
+class SearchRequest(_SearchRequest):
+    @field_validator("query", mode="before")
+    @classmethod
+    def _lone_surrogates_are_spaces(cls, value):
+        if not isinstance(value, str):
+            return value
+        if len(value) <= QUERY_MAX_LENGTH:
+            return clean_query_text(value)
+        return clean_query_text(value[: QUERY_MAX_LENGTH + 1])
 
 
 @router.post("/search", response_model=SearchResponse)

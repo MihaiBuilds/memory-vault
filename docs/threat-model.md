@@ -141,10 +141,14 @@ terminate it at a reverse proxy.
 resets on restart and is trivially bypassed by a distributed source.
 
 **Deletion recovering storage.** `forget` is a soft delete — the row is marked,
-not removed, so the content remains in the database. `purge_forgotten` removes
-it for good, on request or from the opt-in scheduler (see "The scheduler"
-below), which keeps at least 7 days of forgotten memories on a scheduled
-purge. Tracked in issue #74.
+not removed, so the content remains in the database. A purge removes it for
+good, and only a person starts one: `memory-vault purge-forgotten` on the
+command line, or the opt-in scheduler (see "The scheduler" below), which keeps
+at least 7 days of forgotten memories on a scheduled purge. The MCP tool
+`purge_forgotten` deletes nothing: it counts the forgotten memories that match
+and returns the command, so text an agent reads cannot delete a memory through
+MCP. A purge is permanent, and there is no command to restore a forgotten
+memory today: un-forgetting a memory means editing the database by hand. Tracked in issue #74.
 
 ---
 
@@ -160,19 +164,49 @@ up`), and it does nothing until you add a schedule.
   anything else, and its arguments are checked when it is added and again each
   time it fires.
 - **Deletion has a floor.** A scheduled purge keeps at least 7 days of
-  forgotten memories, with no option to lower it, so an accidental `forget`
-  can still be undone after an unattended run. Each run records its time,
-  status and counts on the schedule row, and logs one line.
+  forgotten memories, with no option to lower it, so a mistaken `forget` can
+  be noticed before it is gone for good. There is no command to restore a
+  forgotten memory today, so noticing it means editing the database by hand.
+  Each run records its time, status and counts on the schedule row, and logs
+  one line.
 - **Who can create a schedule.** Schedules are created from the command line
   only. There is no REST or MCP route to add one, so text an agent reads
   cannot set up deletion that keeps running after the session ends.
 - **What this does not stop.** The scheduler holds the same database
   credential as the API, so anyone holding that credential can write the
-  `schedules` table, just as they can already delete chunks. MCP's immediate
-  `forget` and `purge_forgotten` (including `older_than_days=0`) are
-  unchanged. The command-line-only rule limits the interface, not the
-  database permission. The readonly role can read the table and cannot write
-  it.
+  `schedules` table, just as they can already delete chunks. The
+  command-line-only rule limits the interface, not the database permission.
+  The readonly role can read the table and cannot write it.
+- **What an agent can still do about deletion.** No MCP tool deletes a memory
+  for good, but three things are still possible:
+  - An agent can still `forget` memories. They stay in the database, and a
+    later purge, a scheduled one included, deletes them for good. There is no
+    command to restore a forgotten memory today.
+  - An agent that also has a shell, with Memory Vault installed or Docker
+    rights, can run `memory-vault purge-forgotten --older-than 0` itself. The
+    command asks for no confirmation and no token, only the database settings,
+    whose defaults are the compose ones. The MCP reply names the command and
+    tells the agent not to run it, but that is guidance, not a control. If you
+    give an agent a shell, block that command in its own permission settings.
+  - An agent steered by injected text can `forget` good memories, call
+    `purge_forgotten` with 0 days, and ask you to run the command it returns.
+    You see a count, not which memories match, and no shell is needed. There is
+    no command to list forgotten memories or to preview a purge today.
+- **A hung statement.** Every connection the scheduler opens gives up on a
+  statement after 10 minutes, so one hung operation cannot hold the loop for
+  good. The limit is set on the connection and does not cover a dead network
+  connection that the client cannot tell is dead. A purge that hits the limit
+  rolls back completely and fails again on each run until someone purges by
+  hand.
+- **What the log holds.** Error text is stored and logged with secrets hidden
+  (passwords, tokens, authorization headers, connection strings), and schedule
+  names are written escaped. At the default `LOG_LEVEL=INFO` no traceback is
+  written. **`LOG_LEVEL=DEBUG` makes the scheduler write full tracebacks, with
+  unredacted error text, to its log file.** Use it to debug and turn it off
+  again; the log file sits on a volume the app shares. The shared database
+  helpers follow the same rule: the SQL and the exception class at the default
+  level, the traceback only at DEBUG. The callers' own error logging in the API
+  and MCP paths is unchanged and can still write raw exception text.
 - **One scheduler.** It holds a database lock, so a second one exits. If it
   loses the lock connection it exits with an error rather than carry on.
 - **The Docker service** publishes no port, runs no migrations, carries no
@@ -239,9 +273,18 @@ following.
 - Bind to `127.0.0.1` and reach it through a reverse proxy, rather than exposing
   `0.0.0.0:8000` directly. In `docker-compose.yml`, publish as
   `"127.0.0.1:8000:8000"`.
-- The default compose file also publishes Postgres on `5432`. On any host that is
-  not your own workstation, remove that port mapping — the application reaches
-  the database over the compose network and does not need it.
+- The default compose file publishes Postgres on `127.0.0.1:5432`, this machine
+  only. Before v1.8.0 it published the port on every interface, with the
+  published default password. To reach the database from another machine on
+  purpose, change the address on the `db` service's `ports:` line, and set your
+  own password first. On any host that is not your own workstation, remove the
+  port mapping — the application reaches the database over the compose network
+  and does not need it.
+- A port published on `127.0.0.1` is not fully private on an old Docker Engine.
+  Before 28.0.0, hosts on the same network segment can reach ports published to
+  localhost. Docker 28.3.3 (CVE-2025-54388) also fixes published ports
+  becoming reachable from the local network after a firewalld reload, even when
+  they were meant for loopback only. Use Docker Engine 28.3.3 or later.
 - Restrict `API_CORS_ORIGINS` to the origins you actually serve. The default is
   `*`, which suits local use and is too permissive for a public host.
 

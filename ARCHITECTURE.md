@@ -1,6 +1,6 @@
 # Memory Vault — Architecture Overview
 
-This document describes the technical architecture of Memory Vault as it ships in **v1.0**. It covers the core components, the schema, how clients connect, and the design decisions behind the trade-offs.
+This document describes the technical architecture of Memory Vault as of **v1.8.0**. It covers the core components, the schema, how clients connect, and the design decisions behind the trade-offs.
 
 For user-facing setup and feature docs, see the [README](README.md). For contribution flow, see [CONTRIBUTING.md](CONTRIBUTING.md). For the threat model and security posture, see [SECURITY.md](SECURITY.md).
 
@@ -52,6 +52,7 @@ For user-facing setup and feature docs, see the [README](README.md). For contrib
                   │  relationships          │
                   │  entity_mentions        │
                   │  query_log              │
+                  │  schedules              │
                   └─────────────────────────┘
 ```
 
@@ -61,7 +62,7 @@ The same memory layer is reachable from four equal first-class clients: **MCP** 
 
 ## Storage — PostgreSQL 16 + pgvector
 
-Everything lives in a single Postgres database with the `pgvector` extension. Migrations are versioned and forward-only (`src/memory_vault/migrations/001_initial_schema.sql`, `002_api_tokens.sql`, `003_knowledge_graph.sql`) and run automatically on first start.
+Everything lives in a single Postgres database with the `pgvector` extension. Migrations are versioned and forward-only (`src/memory_vault/migrations/001_initial_schema.sql` through `010_schedules.sql`). `memory-vault migrate` runs them, and the Docker image runs it on every start (`scripts/start.sh`).
 
 ### Tables
 
@@ -91,6 +92,7 @@ Indexes: HNSW on `embedding` (vector cosine), GIN on `content_tsv` (full-text), 
 - `token_hash` TEXT unique — SHA-256 hash of the plaintext token (never stored in clear)
 - `token_prefix` TEXT — first 11 chars (`mv_xxxxxxxx`) for identification in `token list`
 - `created_at`, `last_used_at`, `revoked_at`
+- `expires_at` TIMESTAMPTZ — optional expiry (migration 008); set with `token create --expires-in-days N`
 
 Tokens are 32 random bytes from `secrets.token_urlsafe`; lookup uses `hmac.compare_digest` for constant-time comparison.
 
@@ -146,9 +148,9 @@ with `k = 60` (Cormack et al. 2009 default). Higher score wins. Documents found 
 
 For each query:
 1. **Query enrichment** — up to 3 query variations are generated using the embedding model's WordPiece tokenizer to extract key technical terms. Improves recall without losing precision.
-2. **Vector branch** — embed the query, run HNSW similarity search, take top 50.
-3. **Keyword branch** — `plainto_tsquery` against `content_tsv`, take top 50 by `ts_rank`.
-4. **RRF merge** — `UNION ALL` both ranked lists, sum `1/(60+rank)` per chunk, return top K (default K=20).
+2. **Vector branch** — embed the query and each of up to 3 query variations, run HNSW similarity search, and take the `3 × limit` nearest chunks for each.
+3. **Keyword branch** — `plainto_tsquery` against `content_tsv`, take `3 × limit` by `ts_rank`.
+4. **RRF merge** — merged in Python: a vector rank adds `1/(k+rank)` and a keyword rank adds `0.5/(k+rank)`, with `k = RRF_K` (default 60). The sum is multiplied by importance and recency boosts (at most 1.2×), and the top `limit` results are returned, 10 by default (`SEARCH_DEFAULT_LIMIT`).
 
 The same engine powers the REST `/api/search`, MCP `recall`, and the dashboard's Search and Chat pages — there's no second retrieval implementation.
 
@@ -200,7 +202,7 @@ Built without an LLM. Every chunk passes through spaCy at ingest time, and entit
 ### Visualization
 
 - **`/api/graph/entities`** and **`/api/graph/relationships`** — paginated raw access for any client.
-- **`/api/graph/visualize`** — bundled nodes + edges payload sized for the dashboard, with truncation rules (max 500 nodes by default, configurable per request).
+- **`/api/graph/visualize`** — bundled nodes + edges payload sized for the dashboard, with truncation rules (100 nodes by default, at most 500, configurable per request).
 - **Dashboard Graph page** — Cytoscape.js force-directed layout (`cose-bilkent`), pan/zoom, click-through to entity detail (mentions across chunks, related entities).
 
 ### Why no LLM
@@ -220,18 +222,25 @@ FastAPI with bearer auth, rate limiting, and an auto-generated OpenAPI page at `
 | `GET` | `/api/health` | Service + DB health (no auth) |
 | `GET` | `/api/spaces` | List memory spaces with chunk counts |
 | `POST` | `/api/spaces` | Create a new memory space |
+| `DELETE` | `/api/spaces/{name}` | Delete a memory space |
 | `GET` | `/api/chunks` | List chunks with pagination + filters |
 | `GET` | `/api/chunks/{id}` | Get a single chunk |
 | `DELETE` | `/api/chunks/{id}` | Soft-delete a chunk |
+| `POST` | `/api/chunks/{id}/move` | Move a chunk to another space |
 | `POST` | `/api/search` | Hybrid search |
+| `GET` | `/api/search/quality` | How well recent searches matched |
 | `POST` | `/api/ingest/text` | Ingest a text string |
 | `POST` | `/api/ingest/file` | Upload a file through the ingestion pipeline |
+| `POST` | `/api/ingest/files` | Upload several files at once |
 | `POST` | `/api/chat` | RAG chat (non-streaming) |
 | `POST` | `/api/chat/stream` | RAG chat with token-by-token SSE streaming |
 | `GET` | `/api/graph/entities` | List entities with filters |
+| `POST` | `/api/graph/entities/merge` | Merge duplicate entities |
 | `GET` | `/api/graph/entities/{id}` | Entity detail (mentions, related) |
 | `GET` | `/api/graph/relationships` | List edges with filters |
 | `GET` | `/api/graph/visualize` | Node + edge payload sized for visualization |
+
+With `MCP_HTTP_ENABLED=true` the API also serves MCP at `/api/mcp/sse` and `/api/mcp/http` (see MCP Server below).
 
 ### Authentication
 
@@ -251,15 +260,17 @@ Global exception handler returns generic 500 with no traceback. `psycopg.Operati
 
 ## MCP Server
 
-Memory Vault's MCP server exposes Memory Vault to Claude Desktop and Claude Code via the [Model Context Protocol](https://modelcontextprotocol.io/). Transport is **stdio** — no HTTP, no ports.
+Memory Vault's MCP server exposes Memory Vault to Claude Desktop and Claude Code via the [Model Context Protocol](https://modelcontextprotocol.io/). Transport is **stdio** by default. With `MCP_HTTP_ENABLED=true` the API also serves MCP over SSE at `/api/mcp/sse` and over Streamable HTTP at `/api/mcp/http`, behind the same bearer tokens.
 
 ### Tools
 
 | Tool | Signature |
 |---|---|
-| `recall` | `(query: str, space: str = None, limit: int = 10)` — hybrid search |
-| `remember` | `(text: str, space: str = "default", source: str = None, speaker: str = None)` — ingest a chunk |
+| `recall` | `(query: str, spaces: list[str] = None, since: str = None, limit=10, max_tokens=2000, ef_search: int = None)` — hybrid search |
+| `remember` | `(text: str, space: str = "default", source="mcp", speaker="human")` — ingest a chunk |
 | `forget` | `(chunk_id: str)` — soft-delete |
+| `purge_forgotten` | `(older_than_days=30)` — counts the forgotten memories a purge would delete and returns the CLI command; deletes nothing |
+| `move_memory` | `(chunk_id, target_space)` — move a memory to another space |
 | `memory_status` | `()` — DB health, chunk count, spaces breakdown |
 
 ### Resources
@@ -347,10 +358,14 @@ A `memory-vault` command-line tool ships in the same Docker image as the API. Us
 memory-vault status              # DB health, chunk count, spaces
 memory-vault ingest path/to/file # one-shot ingest, with --space flag
 memory-vault search "query"      # CLI search with verbose output
-memory-vault token create my-app # create a bearer token
+memory-vault token create my-app # create a bearer token (--expires-in-days N for an expiry)
 memory-vault token list / revoke
 memory-vault space create / list
 memory-vault migrate             # run pending migrations (idempotent)
+memory-vault warm-index          # page the vector index in
+memory-vault purge-forgotten [--older-than DAYS]  # permanently delete old forgotten memories
+memory-vault schedule add / list / remove  # manage schedules (UTC cron)
+memory-vault scheduler           # run the opt-in scheduler
 memory-vault diagnose            # produce a redacted diagnostic zip
 memory-vault api                 # start the REST API (uvicorn)
 memory-vault mcp                 # start the MCP server (stdio)
@@ -362,7 +377,7 @@ The diagnostic bundler is the entry point for bug reports — see [SECURITY.md](
 
 ## Docker Setup
 
-The bundled `docker-compose.yml` defines two services and runs everything with one command.
+The bundled `docker-compose.yml` defines three services: `db`, `app`, and the opt-in `scheduler` under the `scheduler` profile. `docker compose up` starts the first two with one command.
 
 ```yaml
 services:
@@ -376,14 +391,13 @@ services:
       - pgdata:/var/lib/postgresql/data
 
   app:
-    build: .
-    image: memory-vault-app:latest
+    image: ghcr.io/mihaibuilds/memory-vault:<version>
     ports: ["8000:8000"]
     depends_on:
       db: { condition: service_healthy }
 ```
 
-The image is **multi-stage**: stage 1 is a Node 20 builder that runs `npm run build` to produce the dashboard bundle; stage 2 is a Python 3.11 runtime that pip-installs the package, downloads the spaCy `en_core_web_sm` model, and copies the dashboard bundle into `src/memory_vault/api/static/`.
+The image is **multi-stage**: stage 1 is a Node 26 builder (`node:26-slim`) that runs `npm run build` to produce the dashboard bundle; stage 2 is a Python 3.13 runtime (`python:3.13-slim`) that pip-installs the package, downloads the spaCy `en_core_web_sm` model, and copies the dashboard bundle into `src/memory_vault/api/static/`.
 
 Released images are published to **`ghcr.io/mihaibuilds/memory-vault`** for both `linux/amd64` and `linux/arm64` (Apple Silicon, Raspberry Pi 4+, ARM VPSs). The release workflow (`.github/workflows/release.yml`) handles the multi-arch build on every `v*.*.*` tag.
 

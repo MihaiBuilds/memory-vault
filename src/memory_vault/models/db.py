@@ -25,12 +25,18 @@ async def init_pool(
     min_size: int = 2,
     max_size: int = 10,
     conninfo: str | None = None,
+    options: str | None = None,
 ) -> AsyncConnectionPool:
     """Create and open the async connection pool.
 
     ``conninfo`` overrides the runtime credentials; the migration path passes
     ``settings.migration_database_url`` so DDL runs as a role the serving pool
     does not use. Everything else leaves it unset.
+
+    ``options`` is a libpq ``options`` string (for example
+    ``-c statement_timeout=600000``) applied to every connection in the pool. It
+    is passed as a keyword argument, never pasted into the conninfo. Only the
+    scheduler sets it; the API, MCP and other commands keep the server default.
 
     On any failure during construction, ``open()``, or the post-open
     dimension check, the partially-initialized pool is closed on a
@@ -52,7 +58,11 @@ async def init_pool(
         # while idle — common when the DB is across a network link — is handed
         # out and the first query on it fails.
         check=AsyncConnectionPool.check_connection,
-        kwargs={"row_factory": dict_row, "autocommit": False},
+        kwargs={
+            "row_factory": dict_row,
+            "autocommit": False,
+            **({"options": options} if options else {}),
+        },
     )
     try:
         await pool.open()
@@ -120,6 +130,23 @@ async def close_pool() -> None:
         logger.info("Connection pool closed")
 
 
+def _log_statement_failure(helper: str, sql: str, exc: Exception) -> None:
+    """Log a failed statement without the text of the error.
+
+    Postgres error text can quote the values the statement held (a unique
+    violation names the duplicate key), and these helpers serve every caller.
+    So the default is the SQL template and the exception's class. The traceback,
+    which carries the raw message, is attached only when DEBUG logging is on.
+    """
+    logger.error(
+        "%s failed (%s) — SQL: %s",
+        helper,
+        type(exc).__name__,
+        sql,
+        exc_info=exc if logger.isEnabledFor(logging.DEBUG) else None,
+    )
+
+
 async def execute_query(
     sql: str,
     params: tuple | dict | None = None,
@@ -135,9 +162,9 @@ async def execute_query(
             if commit:
                 await conn.commit()
             return rowcount
-        except Exception:
+        except Exception as exc:
             await conn.rollback()
-            logger.exception("execute_query failed — SQL: %s", sql)
+            _log_statement_failure("execute_query", sql, exc)
             raise
 
 
@@ -171,9 +198,9 @@ async def execute_returning(
             row = await cur.fetchone()
             await conn.commit()
             return row  # type: ignore[return-value]
-        except Exception:
+        except Exception as exc:
             await conn.rollback()
-            logger.exception("execute_returning failed — SQL: %s", sql)
+            _log_statement_failure("execute_returning", sql, exc)
             raise
 
 

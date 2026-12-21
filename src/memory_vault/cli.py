@@ -239,8 +239,10 @@ async def _cmd_warm_index() -> None:
 async def _cmd_purge_forgotten(older_than_days: int) -> None:
     """Permanently delete memories forgotten more than `older_than_days` ago.
 
-    Exposed on the CLI as well as over MCP so an operator can schedule it —
-    their cron, their retention policy, their machine. Memory Vault runs no
+    This is where a person deletes forgotten memories. The MCP tool of the same
+    name only counts them and prints this command; it never deletes. It is also
+    here so an operator can schedule it — their cron, their retention policy,
+    their machine. Memory Vault runs no
     timer unless you start one (`memory-vault scheduler`, off by default, and
     a scheduled purge keeps at least 7 days); deleting someone's notes should
     be something they asked for, not something that happens while they are
@@ -318,7 +320,12 @@ async def _cmd_ingest(file_path: str, space: str) -> None:
 
 async def _cmd_search(query: str, space: str | None, limit: int) -> None:
     from memory_vault.models.db import close_pool, init_pool
-    from memory_vault.services.search import hybrid_search, resolve_space_names
+    from memory_vault.scheduler.schedules import printable
+    from memory_vault.services.search import clean_query_text, hybrid_search, resolve_space_names
+
+    # A byte that is not valid UTF-8 in argv arrives as a lone surrogate, which
+    # cannot be searched for or printed.
+    query = clean_query_text(query)
 
     await init_pool()
 
@@ -336,12 +343,16 @@ async def _cmd_search(query: str, space: str | None, limit: int) -> None:
     print(f"Results: {len(results)} ({elapsed_ms}ms)\n")
 
     for i, r in enumerate(results, 1):
-        print(f"  [{i}] {r.similarity:.4f}  [{r.space}]  {r.source or 'unknown'}")
+        # Stored text goes through printable(): a memory, its source or a space
+        # name can hold terminal escape sequences.
+        print(
+            f"  [{i}] {r.similarity:.4f}  [{printable(r.space)}]  {printable(r.source or 'unknown')}"
+        )
         # Show first 200 chars of content
         preview = r.content[:200].replace("\n", " ")
         if len(r.content) > 200:
             preview += "..."
-        print(f"      {preview}")
+        print(f"      {printable(preview)}")
         print()
 
 
@@ -438,9 +449,14 @@ async def _cmd_space(args) -> None:
             if not rows:
                 print("No spaces yet.")
                 return
+            from memory_vault.scheduler.schedules import printable
+
             print(f"{'NAME':<20} {'CHUNKS':<8} DESCRIPTION")
             for r in rows:
-                print(f"{r['name']:<20} {r['chunks']:<8} {r['description'] or ''}")
+                print(
+                    f"{printable(r['name']):<20} {r['chunks']:<8} "
+                    f"{printable(r['description'] or '')}"
+                )
     finally:
         await close_pool()
 
@@ -456,53 +472,66 @@ def _format_schedule_result(result) -> str:
 
 
 async def _cmd_schedule(args) -> None:
+    import psycopg.errors
+
     from memory_vault.models.db import close_pool, init_pool
     from memory_vault.scheduler import schedules
 
     printable = schedules.printable
     await init_pool()
     try:
-        if args.schedule_cmd == "add":
-            try:
-                row = await schedules.add_schedule(args.name, args.cron, args.op, args.older_than)
-            except schedules.ScheduleError as e:
-                print(f"Schedule not added: {e}")
-                sys.exit(1)
-            print(f"Schedule added: {row['name']} (next run {str(row['next_run_at'])[:19]} UTC)")
-        elif args.schedule_cmd == "remove":
-            if await schedules.remove_schedule(args.name):
-                print(f"Schedule removed: {args.name}")
-            else:
-                print(f"No schedule named: {args.name}")
-                sys.exit(1)
-        elif args.schedule_cmd == "list":
-            rows = await schedules.list_schedules()
-            if not rows:
-                print("No schedules yet. Add one with: memory-vault schedule add --help")
-                return
-            print(
-                f"{'NAME':<20} {'CRON (UTC)':<16} {'OPERATION':<16} {'AGE(d)':<7} "
-                f"{'NEXT RUN':<20} {'ENABLED':<8} {'LAST':<8} LAST RESULT"
-            )
-            for r in rows:
-                age = "-" if r["purge_age_days"] is None else printable(r["purge_age_days"])
-                last = printable(r["last_status"] or "-")
-                result = _format_schedule_result(r["last_result"])
-                print(
-                    f"{printable(r['name']):<20} {printable(r['cron_expression']):<16} "
-                    f"{printable(r['operation']):<16} "
-                    f"{age:<7} {str(r['next_run_at'])[:19]:<20} "
-                    f"{'yes' if r['enabled'] else 'no':<8} {last:<8} {result}"
-                )
+        try:
+            await _run_schedule_command(args, schedules, printable)
+        except psycopg.errors.UndefinedTable:
+            # Migration 010 creates the table. Any other database error is not
+            # caught here: it still surfaces as it did before.
+            print("The schedules table does not exist yet. Run: memory-vault migrate")
+            sys.exit(1)
     finally:
         await close_pool()
 
 
+async def _run_schedule_command(args, schedules, printable) -> None:
+    if args.schedule_cmd == "add":
+        try:
+            row = await schedules.add_schedule(args.name, args.cron, args.op, args.older_than)
+        except schedules.ScheduleError as e:
+            print(f"Schedule not added: {e}")
+            sys.exit(1)
+        print(f"Schedule added: {row['name']} (next run {str(row['next_run_at'])[:19]} UTC)")
+    elif args.schedule_cmd == "remove":
+        if await schedules.remove_schedule(args.name):
+            print(f"Schedule removed: {args.name}")
+        else:
+            print(f"No schedule named: {args.name}")
+            sys.exit(1)
+    elif args.schedule_cmd == "list":
+        rows = await schedules.list_schedules()
+        if not rows:
+            print("No schedules yet. Add one with: memory-vault schedule add --help")
+            return
+        print(
+            f"{'NAME':<20} {'CRON (UTC)':<16} {'OPERATION':<16} {'AGE(d)':<7} "
+            f"{'NEXT RUN':<20} {'ENABLED':<8} {'LAST':<8} LAST RESULT"
+        )
+        for r in rows:
+            age = "-" if r["purge_age_days"] is None else printable(r["purge_age_days"])
+            last = printable(r["last_status"] or "-")
+            result = _format_schedule_result(r["last_result"])
+            print(
+                f"{printable(r['name']):<20} {printable(r['cron_expression']):<16} "
+                f"{printable(r['operation']):<16} "
+                f"{age:<7} {str(r['next_run_at'])[:19]:<20} "
+                f"{'yes' if r['enabled'] else 'no':<8} {last:<8} {result}"
+            )
+
+
 async def _cmd_scheduler() -> int:
     from memory_vault.models.db import close_pool, init_pool
-    from memory_vault.scheduler.loop import run_scheduler
+    from memory_vault.scheduler.loop import connection_options, run_scheduler
 
-    await init_pool()
+    # The statement timeout applies to this command's connections only.
+    await init_pool(options=connection_options())
     try:
         return await run_scheduler()
     finally:

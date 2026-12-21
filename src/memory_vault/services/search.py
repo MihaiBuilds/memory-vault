@@ -337,6 +337,10 @@ async def hybrid_search(
     if limit is None:
         limit = settings.search_default_limit
 
+    # Before both arms: the vector arm's tokenizer fails on a lone surrogate
+    # and the keyword arm's bind cannot encode one.
+    query_text = clean_query_text(query_text)
+
     start = time.perf_counter()
 
     # Generate variations and embed
@@ -533,6 +537,19 @@ async def _keyword_search(
     return fts_rows
 
 
+def clean_query_text(text: str) -> str:
+    """Return `text` with each lone surrogate (category Cs) replaced by a space.
+
+    A lone surrogate is half of a pair with no other half. It is not valid text:
+    the embedding tokenizer rejects it, and neither a database bind nor a
+    print can encode it. It counts as a space, as control characters already
+    do in the keyword arm. A valid pair written as one character (an emoji) is
+    a single code point and is not touched. Applied once at the start of the
+    search path, and again in `log_query`, which the callers feed directly.
+    """
+    return "".join(" " if unicodedata.category(ch) == "Cs" else ch for ch in text)
+
+
 def _build_tsquery(query_text: str) -> str | None:
     """Return the words to search for, or None when no usable word is left.
 
@@ -544,8 +561,9 @@ def _build_tsquery(query_text: str) -> str | None:
     ANDs the terms. It is never passed to `to_tsquery`, so characters such as
     `&`, `|`, `!` and `:*` cannot act as operators or cause a syntax error.
     """
-    # Control characters (including NUL, which Postgres rejects) count as spaces.
-    cleaned = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in query_text)
+    # Control characters (including NUL, which Postgres rejects) and lone
+    # surrogates, which cannot be encoded, count as spaces.
+    cleaned = "".join(" " if unicodedata.category(ch) in ("Cc", "Cs") else ch for ch in query_text)
     terms = []
     for word in cleaned.split():
         core = word.strip(string.punctuation)
@@ -566,6 +584,9 @@ async def log_query(
     latency_ms: int,
 ) -> None:
     """Write to query_log for observability."""
+    # The callers pass the raw query. A lone surrogate cannot be encoded for
+    # the insert, so the log holds the cleaned text.
+    query_text = clean_query_text(query_text)
     try:
         await execute_query(
             """INSERT INTO query_log

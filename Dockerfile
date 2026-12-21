@@ -59,6 +59,26 @@ RUN useradd --system --uid 10001 --create-home --home-dir /home/memoryvault memo
 
 USER memoryvault
 
+# Check the image before it can be pushed: import what this image runs, one
+# entry point per command so a failure names the one that broke, and fail the
+# build if any import fails. The API image also runs the CLI and the scheduler, so it imports all five.
+# This would have caught a dependency that stopped arriving (httpx, in 1.7.1).
+# It runs in the build that is pushed, so it covers amd64 and arm64.
+# Importing opens the log file, so LOG_FILE points at a throwaway for this step
+# only (never ENV) and is deleted in the same step. `python -I` keeps the
+# working directory and PYTHON* variables from supplying a module, and
+# `pip freeze` records what shipped.
+RUN set -e; \
+    export LOG_FILE=/tmp/import-check.log; \
+    pip freeze; \
+    python -I -c "import memory_vault.api.app"; \
+    python -I -c "import memory_vault.mcp.server"; \
+    python -I -c "import memory_vault.cli"; \
+    python -I -c "import memory_vault.scheduler.loop"; \
+    python -I -c "import memory_vault.api.server"; \
+    python -I -c "import memory_vault.extraction.spacy_extractor as m; assert m._SPACY_READY, 'the spaCy model did not load'"; \
+    rm -f /tmp/import-check.log*
+
 # Download the embedding model at BUILD time. Without this the first request
 # after every container start reaches out to huggingface.co and writes into
 # the cache — which fails outright when the root filesystem is read-only, and

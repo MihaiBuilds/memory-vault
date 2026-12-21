@@ -194,9 +194,30 @@ Memory Vault exposes six tools via the [Model Context Protocol](https://modelcon
 | `recall` | Search memories with hybrid search (vector + full-text + RRF) |
 | `remember` | Store a new memory — auto-classified and embedded |
 | `forget` | Soft-delete a memory by chunk ID |
-| `purge_forgotten` | Permanently delete memories forgotten more than N days ago |
+| `purge_forgotten` | Count the forgotten memories a purge would delete, and give the command. **Deletes nothing** |
 | `move_memory` | Move a memory to another space, rebuilding its graph entries |
 | `memory_status` | Database health, chunk counts, embedding model info |
+
+**`purge_forgotten` deletes nothing.** An agent can be steered by text inside a
+recalled memory, so no MCP tool deletes a memory for good. The tool counts the
+forgotten memories that are at least `older_than_days` old (default 30) and
+returns the command that would delete them. To delete them, run that command
+yourself, or add a purge schedule (see [Scheduling](#scheduling)):
+
+```bash
+memory-vault purge-forgotten --older-than <days>
+# with Docker:
+docker compose exec app memory-vault purge-forgotten --older-than <days>
+```
+
+A purge is permanent, and there is no command to restore a forgotten memory
+today: un-forgetting a memory means editing the database by hand; its text can still be read over REST with `include_forgotten=true`.
+
+The tool's reply tells the agent not to run the command and to show it to you.
+That is guidance, not a control: nothing stops an agent that has a shell. If
+you give an agent a shell, consider blocking `memory-vault purge-forgotten` and
+`docker compose exec app memory-vault purge-forgotten` in that agent's own
+permission settings.
 
 ### Resources
 
@@ -245,7 +266,7 @@ Add the same server block to Claude Desktop's config (`Settings → Developer �
 
 ### Docker Users
 
-If you're running Memory Vault via Docker, use `DB_HOST: "127.0.0.1"` and make sure port 5432 is exposed in your `docker-compose.yml`:
+If you're running Memory Vault via Docker, use `DB_HOST: "127.0.0.1"`. The bundled `docker-compose.yml` publishes the database on port 5432 of **this machine only** (`127.0.0.1:5432`), so a client on the same machine can reach it, and other machines cannot (on Docker Engine older than 28.3.3 this is not fully private; see the [threat model](docs/threat-model.md#network-scoping)):
 
 ```json
 {
@@ -265,7 +286,17 @@ If you're running Memory Vault via Docker, use `DB_HOST: "127.0.0.1"` and make s
 }
 ```
 
-> The MCP server runs on the host (not inside Docker) and connects to the PostgreSQL container over the exposed port.
+> The MCP server runs on the host (not inside Docker) and connects to the PostgreSQL container over the published port.
+
+**Reaching the database from another machine.** The default password is published in this repository, so the compose file does not put the database on your network. If you need it on purpose, change the `ports:` line of the `db` service to the address you want, and change `POSTGRES_PASSWORD` and `DB_PASSWORD` to your own password first. Before 1.8.0 the port was published on every interface; if you upgrade and relied on that, add it back the same way.
+
+**The `memory-vault-mcp` image.** Run the image on the compose project's network and point it at the database service by name. Replace `memory-vault` in `memory-vault_default` with your compose project name (by default, the folder's name; `docker compose ls` shows it):
+
+```bash
+docker run --rm -i --network memory-vault_default -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME=memory_vault -e DB_USER=memory_vault -e DB_PASSWORD=memory_vault ghcr.io/mihaibuilds/memory-vault-mcp:1.8.0
+```
+
+As an MCP client setting, the same command is `"command": "docker"` with those words after `docker` as `"args"`. This form does not use the published port, so it does not depend on how your Docker handles `host.docker.internal`. The registry listing mentions that name for a database on the host. It reaches the loopback port above on Docker Desktop (checked on macOS); on Linux it does not reach the database, with or without `--add-host=host.docker.internal:host-gateway`: without it the name does not resolve, and with it the name points at an address the published port does not listen on, so the connection is refused. Use the compose-network form there.
 
 ### Verify It Works
 
@@ -719,14 +750,34 @@ What to know:
   matching either one fires, as in standard cron: `0 0 13 * 5` runs on the
   13th and on every Friday.
 - **Scheduled purges keep at least 7 days** of forgotten memories. `--older-than`
-  takes 7 to 3650 days (default 30), and there is no way to go lower. Manual
-  `memory-vault purge-forgotten` and the MCP tool are unchanged.
+  takes 7 to 3650 days (default 30), and there is no way to go lower. A manual
+  `memory-vault purge-forgotten` is unchanged. The MCP tool `purge_forgotten`
+  only counts and deletes nothing.
 - **Missed runs are skipped, not caught up.** If the scheduler was stopped
   while a schedule came due, it fires once when the scheduler starts again,
   then carries on from the next slot.
 - **One scheduler at a time.** A second scheduler against the same database
   exits with an error. A scheduler that loses its database connection exits
   too, and the Docker service restarts it.
+- **One statement is cut off after 10 minutes.** The scheduler's connections to
+  Postgres give up on any single statement after 10 minutes (a fixed limit, not
+  a setting), and the run is recorded as failed. The API, MCP and the other
+  commands keep the server's default.
+- **A purge that hits that limit rolls back completely** and fails again on each
+  run until someone purges by hand with `memory-vault purge-forgotten`, which
+  has no limit. It shows in `memory-vault schedule list` and in the log.
+- **PgBouncer rejects the `options` start-up parameter** the limit is sent in
+  (unless it is set to ignore it), so the scheduler must connect to Postgres
+  directly, not through a pooler. If PgBouncer ignores the parameter, the
+  scheduler has no statement timeout at all.
+- **Run `memory-vault migrate` first.** If `schedule add`, `list` or `remove` says
+  the schedules table does not exist, migration 010 has not run yet. The Docker
+  image runs it on start.
+- **Logs.** Error text stored on the schedule row and written to the log has secrets hidden, and
+  schedule names are written escaped. At the default `LOG_LEVEL=INFO` no
+  traceback is written. `LOG_LEVEL=DEBUG` makes the scheduler write full
+  tracebacks, with unredacted error text, to its log file: use it to debug, then
+  turn it off.
 - **A broken schedule is disabled.** A row that was edited into something
   invalid is not retried every few seconds: it is disabled and marked failed.
   `memory-vault schedule list` shows each schedule's next run, last status and

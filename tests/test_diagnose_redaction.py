@@ -58,6 +58,60 @@ class TestRedactLine:
         assert out == line
 
 
+class TestTokensAndPostgresPasswords:
+    """Audit findings 18 and 7: the forms the first sweep let through."""
+
+    SECRET = "s3cr3t-value"
+    DASH_EARLY = "mv_" + "ab-Cd" + "Xy_Zq" + "0123456789" * 3 + "abc"
+    UNDERSCORE_LATE = "mv_" + "AbCdEfGhIj" + "kLmNo_pQrS" + "0123456789" * 2 + "abc"
+    PLAIN = "mv_" + "AbCdEfGhIj" * 4 + "KlM"
+
+    def test_a_token_with_a_dash_in_its_first_ten_characters(self):
+        out = _redact_line(f"request used {self.DASH_EARLY} to authenticate")
+        assert self.DASH_EARLY[3:] not in out
+        assert "ab-Cd" not in out
+        assert "Xy_Zq" not in out
+        assert "0123456789" not in out
+
+    def test_a_token_with_an_underscore_later(self):
+        out = _redact_line(f"token {self.UNDERSCORE_LATE} seen")
+        assert "pQrS" not in out
+        assert self.UNDERSCORE_LATE[3:] not in out
+
+    def test_a_token_with_neither(self):
+        out = _redact_line(f"token {self.PLAIN} seen")
+        assert self.PLAIN[3:] not in out
+        assert "KlM" not in out
+
+    def test_create_role_password_in_single_quotes(self):
+        out = _redact_line(f"STATEMENT:  CREATE ROLE r LOGIN PASSWORD '{self.SECRET}'")
+        assert self.SECRET not in out
+        assert "CREATE ROLE r LOGIN" in out
+
+    def test_password_in_double_quotes(self):
+        out = _redact_line(f'STATEMENT:  ALTER ROLE r PASSWORD "{self.SECRET}"')
+        assert self.SECRET not in out
+
+    def test_any_letter_case(self):
+        out = _redact_line(f"statement: create role r login password '{self.SECRET}'")
+        assert self.SECRET not in out
+
+    def test_a_doubled_quote_inside_the_value_hides_what_follows_it(self):
+        out = _redact_line("CREATE ROLE r PASSWORD 'ab''cd' VALID UNTIL 'infinity'")
+        assert "ab" not in out
+        assert "cd" not in out
+        assert "VALID UNTIL" in out
+
+    def test_encrypted_password(self):
+        out = _redact_line(f"ALTER ROLE r ENCRYPTED PASSWORD '{self.SECRET}'")
+        assert self.SECRET not in out
+
+    def test_a_password_that_is_cut_off_before_the_closing_quote(self):
+        out = _redact_line(f"CREATE ROLE r PASSWORD '{self.SECRET} and the rest of the line")
+        assert self.SECRET not in out
+        assert "rest of the line" not in out
+
+
 class TestRedactLogText:
     def test_multiline_each_line_processed(self):
         text = "line one — Bearer abc123\nline two — clean\nline three — mv_xyz1234567890abc"
