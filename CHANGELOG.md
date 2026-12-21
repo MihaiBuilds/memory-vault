@@ -51,8 +51,12 @@ until you start it.
 - **The bundled `docker-compose.yml` publishes the database on this machine
   only** (`127.0.0.1:5432`). It used to publish port 5432 on every network
   interface with the published default password, so anyone who could reach the
-  host's port had the whole database. If you connect to the database from the
-  same machine, nothing changes. If you rely on another machine reaching it,
+  host's port had the whole database. Programs that run
+  directly on the same machine keep working. A container on Linux that reached
+  the database through `host.docker.internal` with `--add-host` can no longer
+  connect, because that name now points at an address the published port does
+  not listen on; run the container on the compose network instead, as the
+  README shows. If you rely on another machine reaching it,
   change the `ports:` line of the `db` service on purpose, and set your own
   password first. The README explains running the `memory-vault-mcp` image on the
   compose network, which does not need the published port.
