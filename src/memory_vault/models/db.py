@@ -130,6 +130,23 @@ async def close_pool() -> None:
         logger.info("Connection pool closed")
 
 
+def _log_statement_failure(helper: str, sql: str, exc: Exception) -> None:
+    """Log a failed statement without the text of the error.
+
+    Postgres error text can quote the values the statement held (a unique
+    violation names the duplicate key), and these helpers serve every caller.
+    So the default is the SQL template and the exception's class. The traceback,
+    which carries the raw message, is attached only when DEBUG logging is on.
+    """
+    logger.error(
+        "%s failed (%s) — SQL: %s",
+        helper,
+        type(exc).__name__,
+        sql,
+        exc_info=exc if logger.isEnabledFor(logging.DEBUG) else None,
+    )
+
+
 async def execute_query(
     sql: str,
     params: tuple | dict | None = None,
@@ -145,9 +162,9 @@ async def execute_query(
             if commit:
                 await conn.commit()
             return rowcount
-        except Exception:
+        except Exception as exc:
             await conn.rollback()
-            logger.exception("execute_query failed — SQL: %s", sql)
+            _log_statement_failure("execute_query", sql, exc)
             raise
 
 
@@ -181,9 +198,9 @@ async def execute_returning(
             row = await cur.fetchone()
             await conn.commit()
             return row  # type: ignore[return-value]
-        except Exception:
+        except Exception as exc:
             await conn.rollback()
-            logger.exception("execute_returning failed — SQL: %s", sql)
+            _log_statement_failure("execute_returning", sql, exc)
             raise
 
 
