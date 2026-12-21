@@ -811,7 +811,9 @@ async def list_memories(
         )
 
     except Exception as e:
-        logger.exception("list_memories failed")
+        # The exception type only: a database error's text can echo parameter
+        # values, such as the space name.
+        logger.error("list_memories failed: %s", type(e).__name__)
         return error(str(e))
 
 

@@ -316,3 +316,17 @@ async def test_query_failure_returns_error(monkeypatch):
     monkeypatch.setattr(mcp_server, "list_chunk_rows", boom)
 
     assert await _call() == {"status": "error", "memories": [], "message": "query exploded"}
+
+
+async def test_query_failure_does_not_log_the_error_text(monkeypatch, caplog):
+    # A database error's text can echo parameter values, such as the space name.
+    async def boom(**_kw):
+        raise RuntimeError("bad value: list-a")
+
+    monkeypatch.setattr(mcp_server, "list_chunk_rows", boom)
+    caplog.set_level(logging.DEBUG)
+
+    await _call(space="list-a")
+
+    assert "list_memories failed: RuntimeError" in caplog.messages
+    assert "list-a" not in caplog.text
