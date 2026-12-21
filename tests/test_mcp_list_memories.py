@@ -1,0 +1,318 @@
+"""The MCP `list_memories` tool: a read-only, paginated listing of a space."""
+
+import json
+import logging
+
+import pytest
+import pytest_asyncio
+
+from memory_vault.mcp import server as mcp_server
+from memory_vault.models.db import execute_query, fetch_all, fetch_one
+from memory_vault.services import spaces
+from memory_vault.services.ingestion import ingest_text
+
+_SPACE_NAMES = ("list-a", "list-b")
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _spaces():
+    async def remove() -> None:
+        for table in ("chunks", "entities"):
+            await execute_query(
+                f"""DELETE FROM {table} WHERE space_id IN (
+                       SELECT id FROM memory_spaces WHERE name = ANY(%s))""",
+                (list(_SPACE_NAMES),),
+                commit=True,
+            )
+        await execute_query(
+            "DELETE FROM memory_spaces WHERE name = ANY(%s)",
+            (list(_SPACE_NAMES),),
+            commit=True,
+        )
+
+    await remove()
+    for name in _SPACE_NAMES:
+        await spaces.ensure_space(name)
+    yield
+    await remove()
+
+
+async def _call(**kw):
+    return json.loads(await mcp_server.list_memories(**kw))
+
+
+async def _seed(*texts: str, space: str = "list-a") -> list[str]:
+    return [await ingest_text(text, space=space) for text in texts]
+
+
+def _ids(response) -> list[str]:
+    return [m["chunk_id"] for m in response["memories"]]
+
+
+async def test_row_and_envelope_shape():
+    (chunk_id,) = await _seed("shape check")
+
+    response = await _call(space="list-a")
+
+    assert {k: v for k, v in response.items() if k != "memories"} == {
+        "status": "ok",
+        "space": "list-a",
+        "total": 1,
+        "limit": 50,
+        "offset": 0,
+        "returned": 1,
+        "next_offset": None,
+    }
+    (row,) = response["memories"]
+    assert set(row) == {
+        "chunk_id",
+        "space",
+        "created_at",
+        "importance",
+        "source",
+        "forgotten",
+        "preview",
+        "truncated",
+    }
+    assert row["chunk_id"] == chunk_id
+    assert row["preview"] == "shape check"
+    assert row["created_at"]
+
+
+@pytest.mark.parametrize("limit", [0, 201])
+async def test_limit_out_of_range_rejected(limit):
+    response = await _call(limit=limit)
+
+    assert response == {
+        "status": "error",
+        "memories": [],
+        "message": "limit must be between 1 and 200.",
+    }
+
+
+@pytest.mark.parametrize("limit", [1, 200])
+async def test_limit_bounds_accepted(limit):
+    assert (await _call(limit=limit))["status"] == "ok"
+
+
+async def test_negative_offset_rejected():
+    response = await _call(offset=-1)
+
+    assert response["status"] == "error"
+    assert response["message"] == "offset cannot be negative."
+
+
+async def test_bad_sort_rejected():
+    response = await _call(sort="oldest")
+
+    assert response["status"] == "error"
+    assert response["message"] == "sort must be 'recent' or 'importance'."
+
+
+@pytest.mark.parametrize("preview_chars", [0, 1001])
+async def test_preview_chars_out_of_range_rejected(preview_chars):
+    response = await _call(preview_chars=preview_chars)
+
+    assert response["status"] == "error"
+    assert response["message"] == "preview_chars must be between 1 and 1000."
+
+
+async def test_unknown_space_returns_zero_rows():
+    await _seed("one")
+
+    response = await _call(space="no-such-space")
+
+    assert response["status"] == "ok"
+    assert response["total"] == 0
+    assert response["memories"] == []
+
+
+async def test_space_filter_isolates():
+    await _seed("a one", "a two")
+    await _seed("b one", space="list-b")
+
+    response = await _call(space="list-a")
+
+    assert response["total"] == 2
+    assert {m["space"] for m in response["memories"]} == {"list-a"}
+
+
+@pytest.mark.parametrize("space", [None, ""])
+async def test_blank_space_means_all_spaces(space):
+    await _seed("a one")
+    await _seed("b one", space="list-b")
+
+    response = await _call(space=space)
+
+    assert response["total"] == 2
+    assert {m["space"] for m in response["memories"]} == {"list-a", "list-b"}
+
+
+async def test_forgotten_hidden_by_default():
+    gone, _kept = await _seed("gone", "kept")
+    await mcp_server.forget(gone)
+
+    response = await _call(space="list-a")
+
+    assert response["total"] == 1
+    assert gone not in _ids(response)
+
+
+async def test_forgotten_shown_when_requested():
+    gone, kept = await _seed("gone", "kept")
+    await mcp_server.forget(gone)
+
+    response = await _call(space="list-a", include_forgotten=True)
+
+    assert response["total"] == 2
+    assert {m["chunk_id"]: m["forgotten"] for m in response["memories"]} == {
+        gone: True,
+        kept: False,
+    }
+
+
+async def test_preview_truncated_at_preview_chars():
+    await _seed("x" * 500)
+
+    (row,) = (await _call(space="list-a", preview_chars=50))["memories"]
+
+    assert row["preview"] == "x" * 50
+    assert row["truncated"] is True
+
+
+async def test_preview_boundary_exact_length():
+    await _seed("y" * 50)
+
+    (row,) = (await _call(space="list-a", preview_chars=50))["memories"]
+
+    assert row["preview"] == "y" * 50
+    assert row["truncated"] is False
+
+
+async def test_preview_counts_characters():
+    await _seed("🙂" * 10 + "z" * 10)
+
+    (row,) = (await _call(space="list-a", preview_chars=10))["memories"]
+
+    assert row["preview"] == "🙂" * 10
+    assert row["truncated"] is True
+
+
+async def test_pagination_disjoint_and_stable():
+    seeded = await _seed("p1", "p2", "p3", "p4", "p5")
+
+    pages = [await _call(space="list-a", limit=2, offset=o) for o in (0, 2, 4)]
+
+    assert [p["total"] for p in pages] == [5, 5, 5]
+    assert [p["returned"] for p in pages] == [2, 2, 1]
+    assert [p["next_offset"] for p in pages] == [2, 4, None]
+    ids = [chunk_id for p in pages for chunk_id in _ids(p)]
+    assert len(ids) == len(set(ids)) == 5
+    assert set(ids) == set(seeded)
+
+
+async def test_offset_past_end():
+    await _seed("one", "two")
+
+    response = await _call(space="list-a", offset=10)
+
+    assert response["status"] == "ok"
+    assert response["total"] == 2
+    assert response["memories"] == []
+    assert response["next_offset"] is None
+
+
+async def test_sort_importance():
+    for chunk_id, importance in zip(await _seed("i1", "i2", "i3"), (0.2, 0.9, 0.5), strict=True):
+        await execute_query(
+            "UPDATE chunks SET importance = %s WHERE id = %s",
+            (importance, chunk_id),
+            commit=True,
+        )
+
+    response = await _call(space="list-a", sort="importance")
+
+    assert [m["importance"] for m in response["memories"]] == pytest.approx([0.9, 0.5, 0.2])
+
+
+@pytest.mark.parametrize("space", ["LIST-A", "list-a' OR '1'='1"])
+async def test_space_name_is_exact_and_safe(space):
+    await _seed("one")
+
+    response = await _call(space=space)
+
+    assert response["status"] == "ok"
+    assert response["total"] == 0
+
+
+async def test_matches_rest_endpoint(client, auth_headers):
+    gone, _b, _c = await _seed("r1", "r2", "r3")
+    await mcp_server.forget(gone)
+
+    tool = await _call(space="list-a", limit=2, include_forgotten=True)
+    rest = (
+        await client.get(
+            "/api/chunks",
+            params={"space": "list-a", "limit": 2, "include_forgotten": "true"},
+            headers=auth_headers,
+        )
+    ).json()
+
+    assert tool["total"] == rest["total"] == 3
+    assert _ids(tool) == [c["chunk_id"] for c in rest["chunks"]]
+
+
+async def test_is_read_only():
+    gone, _kept = await _seed("ro one", "ro two")
+    await mcp_server.forget(gone)
+
+    async def snapshot():
+        chunks = await fetch_all(
+            "SELECT id, importance, metadata, space_id, updated_at FROM chunks ORDER BY id"
+        )
+        queries = await fetch_one("SELECT COUNT(*) AS n FROM query_log")
+        return chunks, queries["n"]
+
+    before = await snapshot()
+    await _call()
+    await _call(space="list-a", sort="importance", include_forgotten=True)
+    await _call(space="no-such-space")
+
+    assert await snapshot() == before
+
+
+async def test_no_memory_text_in_logs(caplog):
+    await _seed("canary-text-7f3a")
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
+
+    await _call(space="list-a")
+
+    assert any("list_memories" in message for message in caplog.messages)
+    for message in caplog.messages:
+        assert "canary-text-7f3a" not in message
+        assert "list-a" not in message
+
+
+async def test_offline(monkeypatch):
+    async def down() -> bool:
+        return False
+
+    monkeypatch.setattr(mcp_server, "_ensure_db", down)
+
+    assert await _call() == {
+        "status": "offline",
+        "memories": [],
+        "message": "Database is not available.",
+    }
+    # Arguments are checked before the database is touched.
+    assert (await _call(limit=0))["status"] == "error"
+
+
+async def test_query_failure_returns_error(monkeypatch):
+    async def boom(**_kw):
+        raise RuntimeError("query exploded")
+
+    monkeypatch.setattr(mcp_server, "list_chunk_rows", boom)
+
+    assert await _call() == {"status": "error", "memories": [], "message": "query exploded"}
