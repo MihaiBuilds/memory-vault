@@ -122,21 +122,33 @@ class TestRestSearchEdges:
         ]
         assert router_mod.QUERY_MAX_LENGTH in limits
 
-    async def test_text_over_the_limit_is_not_cleaned_and_is_rejected_by_length(
+    async def test_text_over_the_limit_is_cleaned_only_as_a_cut_copy_and_rejected_by_length(
         self, client, auth_headers, monkeypatch
     ):
         from memory_vault.api.routers import search as router_mod
 
         calls = []
-        monkeypatch.setattr(router_mod, "clean_query_text", lambda v: calls.append(v) or v)
-        too_long = "a" * (router_mod.QUERY_MAX_LENGTH + 1)
+        real = router_mod.clean_query_text
+        monkeypatch.setattr(router_mod, "clean_query_text", lambda v: calls.append(v) or real(v))
+        too_long = "a" * (router_mod.QUERY_MAX_LENGTH * 5)
         r = await client.post(
             "/api/search",
             content=_body(too_long),
             headers={**auth_headers, "Content-Type": "application/json"},
         )
         assert r.status_code == 422
-        assert calls == []
+        assert [len(c) for c in calls] == [router_mod.QUERY_MAX_LENGTH + 1]
+
+    async def test_over_the_limit_with_a_lone_surrogate_is_422_not_500(self, client, auth_headers):
+        from memory_vault.api.routers import search as router_mod
+
+        too_long = "a" * router_mod.QUERY_MAX_LENGTH + "\ud800" + "b" * 10
+        r = await client.post(
+            "/api/search",
+            content=_body(too_long),
+            headers={**auth_headers, "Content-Type": "application/json"},
+        )
+        assert r.status_code == 422, r.text
 
     async def test_text_at_the_limit_is_cleaned(self, client, auth_headers, monkeypatch):
         from memory_vault.api.routers import search as router_mod

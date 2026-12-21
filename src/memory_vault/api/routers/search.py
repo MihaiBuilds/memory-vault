@@ -34,7 +34,9 @@ router = APIRouter(prefix="/api", tags=["search"], dependencies=[Depends(require
 # input and cannot be encoded, so the client got a server error. The cleaning runs
 # before that check. The class keeps its name so the API documentation does not
 # change, and this is a comment, not a docstring, so /docs does not show it.
-# Text over the length limit is left alone: the length check rejects it next.
+# Text over the length limit is cleaned as a copy cut to one character past the
+# limit, so the work stays bounded, the text is still too long, and the length
+# check answers 422 (the error echo can then be encoded).
 QUERY_MAX_LENGTH = 8_000  # the same as `SearchRequest.query` in api/schemas.py
 
 
@@ -42,9 +44,11 @@ class SearchRequest(_SearchRequest):
     @field_validator("query", mode="before")
     @classmethod
     def _lone_surrogates_are_spaces(cls, value):
-        if isinstance(value, str) and len(value) <= QUERY_MAX_LENGTH:
+        if not isinstance(value, str):
+            return value
+        if len(value) <= QUERY_MAX_LENGTH:
             return clean_query_text(value)
-        return value
+        return clean_query_text(value[: QUERY_MAX_LENGTH + 1])
 
 
 @router.post("/search", response_model=SearchResponse)
