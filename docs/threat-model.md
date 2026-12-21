@@ -148,8 +148,7 @@ at least 7 days of forgotten memories on a scheduled purge. The MCP tool
 `purge_forgotten` deletes nothing: it counts the forgotten memories that match
 and returns the command, so text an agent reads cannot delete a memory through
 MCP. A purge is permanent, and there is no command to restore a forgotten
-memory today; until one exists, un-forgetting a memory means editing the
-database by hand. Tracked in issue #74.
+memory today: un-forgetting a memory means editing the database by hand. Tracked in issue #74.
 
 ---
 
@@ -179,10 +178,10 @@ up`), and it does nothing until you add a schedule.
   command-line-only rule limits the interface, not the database permission.
   The readonly role can read the table and cannot write it.
 - **What an agent can still do about deletion.** No MCP tool deletes a memory
-  for good, but three things stay open, and v1.8.0 does not try to close them:
+  for good, but three things are still possible:
   - An agent can still `forget` memories. They stay in the database, and a
     later purge, a scheduled one included, deletes them for good. There is no
-    restore command until a later release.
+    command to restore a forgotten memory today.
   - An agent that also has a shell, with Memory Vault installed or Docker
     rights, can run `memory-vault purge-forgotten --older-than 0` itself. The
     command asks for no confirmation and no token, only the database settings,
@@ -191,8 +190,8 @@ up`), and it does nothing until you add a schedule.
     give an agent a shell, block that command in its own permission settings.
   - An agent steered by injected text can `forget` good memories, call
     `purge_forgotten` with 0 days, and ask you to run the command it returns.
-    You see a count, not which memories match, and no shell is needed. This
-    stays open until listing forgotten memories and previewing a purge exist.
+    You see a count, not which memories match, and no shell is needed. There is
+    no command to list forgotten memories or to preview a purge today.
 - **A hung statement.** Every connection the scheduler opens gives up on a
   statement after 10 minutes, so one hung operation cannot hold the loop for
   good. The limit is set on the connection and does not cover a dead network

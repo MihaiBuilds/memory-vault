@@ -46,7 +46,7 @@ until you start it.
   reply must change: the reply now has `deleted` (always 0), `matching`,
   `command` and `message`. The tool keeps its name, and CLI and scheduled purges
   work as before. A purge is permanent, and there is no command to restore a
-  forgotten memory yet. The README suggests blocking the purge command in an
+  forgotten memory today. The README suggests blocking the purge command in an
   agent's own permission settings if it has a shell.
 - **The bundled `docker-compose.yml` publishes the database on this machine
   only** (`127.0.0.1:5432`). It used to publish port 5432 on every network

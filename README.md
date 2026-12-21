@@ -211,8 +211,7 @@ docker compose exec app memory-vault purge-forgotten --older-than <days>
 ```
 
 A purge is permanent, and there is no command to restore a forgotten memory
-today. Until one exists, un-forgetting a memory means editing the database by
-hand; its text can still be read over REST with `include_forgotten=true`.
+today: un-forgetting a memory means editing the database by hand; its text can still be read over REST with `include_forgotten=true`.
 
 The tool's reply tells the agent not to run the command and to show it to you.
 That is guidance, not a control: nothing stops an agent that has a shell. If
@@ -267,7 +266,7 @@ Add the same server block to Claude Desktop's config (`Settings â†’ Developer â†
 
 ### Docker Users
 
-If you're running Memory Vault via Docker, use `DB_HOST: "127.0.0.1"`. The bundled `docker-compose.yml` publishes the database on port 5432 of **this machine only** (`127.0.0.1:5432`), so a client on the same machine can reach it and nobody else on the network can:
+If you're running Memory Vault via Docker, use `DB_HOST: "127.0.0.1"`. The bundled `docker-compose.yml` publishes the database on port 5432 of **this machine only** (`127.0.0.1:5432`), so a client on the same machine can reach it, and other machines cannot (on Docker Engine older than 28.3.3 this is not fully private; see the [threat model](docs/threat-model.md#network-scoping)):
 
 ```json
 {
