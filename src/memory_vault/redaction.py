@@ -29,15 +29,17 @@ SECRET_KEY_WORDS = (
     "credential",
 )
 
-# A key name: one of the words, then any suffix (`SECRET_KEY`, `DB_CREDENTIALS`).
-# The prefix is not matched, so there is nothing for the regex engine to
-# backtrack over on a long word.
-SECRET_KEY = r"(?:" + "|".join(SECRET_KEY_WORDS) + r")[\w-]*"
+# A key name: one of the words, then a suffix of up to 64 characters
+# (`SECRET_KEY`, `DB_CREDENTIALS`). The suffix is bounded on purpose: the engine
+# tries every place a word occurs, and an unbounded suffix on a long text such as
+# "passwordpassword..." with no `=` or `:` after it re-reads the rest of the text
+# from each one, so the time grows with the square of the length.
+SECRET_KEY = r"(?:" + "|".join(SECRET_KEY_WORDS) + r")[\w-]{0,64}"
 
 # The scheduler's text rule also takes `authorization` as a key. `diagnose` does
 # not: its own bearer rule has already turned the value into `Bearer ***`, and
 # the key rule would then eat the word `Bearer`.
-_SETTING_KEY = r"(?:" + "|".join((*SECRET_KEY_WORDS, "authorization")) + r")[\w-]*"
+_SETTING_KEY = r"(?:" + "|".join((*SECRET_KEY_WORDS, "authorization")) + r")[\w-]{0,64}"
 
 # `mv_` plus 43 characters of `secrets.token_urlsafe(32)`, whose alphabet also
 # has `-` and `_`. A pattern limited to letters and digits stops at the first
