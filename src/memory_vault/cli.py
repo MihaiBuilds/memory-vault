@@ -321,7 +321,11 @@ async def _cmd_ingest(file_path: str, space: str) -> None:
 async def _cmd_search(query: str, space: str | None, limit: int) -> None:
     from memory_vault.models.db import close_pool, init_pool
     from memory_vault.scheduler.schedules import printable
-    from memory_vault.services.search import hybrid_search, resolve_space_names
+    from memory_vault.services.search import clean_query_text, hybrid_search, resolve_space_names
+
+    # A byte that is not valid UTF-8 in argv arrives as a lone surrogate, which
+    # cannot be searched for or printed.
+    query = clean_query_text(query)
 
     await init_pool()
 

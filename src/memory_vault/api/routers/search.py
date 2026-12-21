@@ -5,17 +5,19 @@ from __future__ import annotations
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import field_validator
 
 from memory_vault.api.deps import require_token
 from memory_vault.api.schemas import (
     SearchHit,
     SearchQualityResponse,
-    SearchRequest,
     SearchResponse,
 )
+from memory_vault.api.schemas import SearchRequest as _SearchRequest
 from memory_vault.services.search import (
     SEARCH_QUALITY_WINDOW_HOURS,
     WEAK_MATCH_SIMILARITY,
+    clean_query_text,
     hybrid_search,
     log_query,
     parse_since,
@@ -24,6 +26,21 @@ from memory_vault.services.search import (
 )
 
 router = APIRouter(prefix="/api", tags=["search"], dependencies=[Depends(require_token)])
+
+
+class SearchRequest(_SearchRequest):
+    """The request body, with a lone surrogate in `query` counted as a space.
+
+    The request model rejects a lone surrogate, and the error it builds echoes
+    the input and cannot be encoded, so the client got a server error. The
+    cleaning runs before that check. The class keeps its name so the API
+    documentation does not change.
+    """
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def _lone_surrogates_are_spaces(cls, value):
+        return clean_query_text(value) if isinstance(value, str) else value
 
 
 @router.post("/search", response_model=SearchResponse)
