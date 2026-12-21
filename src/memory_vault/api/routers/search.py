@@ -28,19 +28,23 @@ from memory_vault.services.search import (
 router = APIRouter(prefix="/api", tags=["search"], dependencies=[Depends(require_token)])
 
 
+# The request body, with a lone surrogate in `query` counted as a space.
+#
+# The request model rejects a lone surrogate, and the error it builds echoes the
+# input and cannot be encoded, so the client got a server error. The cleaning runs
+# before that check. The class keeps its name so the API documentation does not
+# change, and this is a comment, not a docstring, so /docs does not show it.
+# Text over the length limit is left alone: the length check rejects it next.
+QUERY_MAX_LENGTH = 8_000  # the same as `SearchRequest.query` in api/schemas.py
+
+
 class SearchRequest(_SearchRequest):
-    """The request body, with a lone surrogate in `query` counted as a space.
-
-    The request model rejects a lone surrogate, and the error it builds echoes
-    the input and cannot be encoded, so the client got a server error. The
-    cleaning runs before that check. The class keeps its name so the API
-    documentation does not change.
-    """
-
     @field_validator("query", mode="before")
     @classmethod
     def _lone_surrogates_are_spaces(cls, value):
-        return clean_query_text(value) if isinstance(value, str) else value
+        if isinstance(value, str) and len(value) <= QUERY_MAX_LENGTH:
+            return clean_query_text(value)
+        return value
 
 
 @router.post("/search", response_model=SearchResponse)

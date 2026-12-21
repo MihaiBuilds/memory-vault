@@ -106,6 +106,54 @@ class TestRestSearch:
         assert "Failed to log query" not in caplog.text
 
 
+class TestRestSearchEdges:
+    async def test_the_documentation_does_not_show_the_internal_note(self, client):
+        r = await client.get("/openapi.json")
+        schema = r.json()["components"]["schemas"]["SearchRequest"]
+        assert "description" not in schema
+        assert "surrogate" not in json.dumps(schema).lower()
+
+    def test_the_length_limit_matches_the_request_model(self):
+        from memory_vault.api.routers import search as router_mod
+        from memory_vault.api.schemas import SearchRequest
+
+        limits = [
+            getattr(m, "max_length", None) for m in SearchRequest.model_fields["query"].metadata
+        ]
+        assert router_mod.QUERY_MAX_LENGTH in limits
+
+    async def test_text_over_the_limit_is_not_cleaned_and_is_rejected_by_length(
+        self, client, auth_headers, monkeypatch
+    ):
+        from memory_vault.api.routers import search as router_mod
+
+        calls = []
+        monkeypatch.setattr(router_mod, "clean_query_text", lambda v: calls.append(v) or v)
+        too_long = "a" * (router_mod.QUERY_MAX_LENGTH + 1)
+        r = await client.post(
+            "/api/search",
+            content=_body(too_long),
+            headers={**auth_headers, "Content-Type": "application/json"},
+        )
+        assert r.status_code == 422
+        assert calls == []
+
+    async def test_text_at_the_limit_is_cleaned(self, client, auth_headers, monkeypatch):
+        from memory_vault.api.routers import search as router_mod
+
+        calls = []
+        real = router_mod.clean_query_text
+        monkeypatch.setattr(router_mod, "clean_query_text", lambda v: calls.append(v) or real(v))
+        at_limit = "a" * (router_mod.QUERY_MAX_LENGTH - 1) + "\ud800"
+        r = await client.post(
+            "/api/search",
+            content=_body(at_limit),
+            headers={**auth_headers, "Content-Type": "application/json"},
+        )
+        assert r.status_code == 200, r.text
+        assert len(calls) == 1
+
+
 class TestMcpRecall:
     @pytest.mark.parametrize("query", QUERIES)
     async def test_it_answers_and_logs_the_cleaned_text(self, caplog, query):
