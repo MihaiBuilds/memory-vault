@@ -90,6 +90,10 @@ until you start it.
   level, and keep the traceback, which can quote values, for `LOG_LEVEL=DEBUG`.
   With `DEBUG`, the scheduler writes full tracebacks, with unredacted error
   text, to its log file; the README and the threat model say so.
+- **Web build tools updated** (development only, not in the runtime image):
+  `minimatch` 11.0.8 to 11.0.19, which closes a published advisory, and two
+  packages that come with it, `@isaacs/nonrecursive-glob-match` 1.1.0 to 1.1.9
+  and `semver` 6.3.1 to 6.3.2 (a second advisory), in `web/package-lock.json`.
 
 ## [1.7.2] — 2026-12-20
 
