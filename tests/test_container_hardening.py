@@ -230,3 +230,82 @@ class TestSchedulerService:
 
     def test_it_runs_the_same_image_tag_as_the_app(self, scheduler):
         assert scheduler["image"] == _compose()["services"]["app"]["image"]
+
+
+# ---------------------------------------------------------------------------
+# The database port
+# ---------------------------------------------------------------------------
+
+_ALL_INTERFACES = {"", "0.0.0.0", "::", "[::]"}  # nosec B104 - strings the check looks for
+
+
+def _host_ip_of(port: object) -> str:
+    """The host address a compose `ports:` entry binds, or "" when it names none.
+
+    Handles the short syntax (`"HOST_IP:HOST:CONTAINER/proto"`, an IPv6 address
+    in brackets, or just a container port) and the long syntax (`host_ip:` key).
+    """
+    if isinstance(port, dict):
+        return str(port.get("host_ip") or "")
+    text = str(port).split("/")[0]
+    if text.startswith("["):
+        return text[: text.index("]") + 1]
+    parts = text.split(":")
+    if len(parts) < 3:
+        return ""  # no host address: Docker listens on every interface
+    return ":".join(parts[:-2])
+
+
+def _binds_all_interfaces(port: object) -> bool:
+    return _host_ip_of(port) in _ALL_INTERFACES
+
+
+class TestTheDatabasePortChecker:
+    """The check below is only worth something if it fails on every bad form."""
+
+    @pytest.mark.parametrize(
+        "port",
+        [
+            "5432:5432",
+            "5432",
+            5432,
+            "0.0.0.0:5432:5432",  # nosec B104
+            ":::5432:5432",
+            "[::]:5432:5432",
+            "5432:5432/tcp",
+            {"target": 5432, "published": 5432},
+            {"target": 5432, "published": 5432, "host_ip": "0.0.0.0"},  # nosec B104
+            {"target": 5432, "published": 5432, "host_ip": "::"},
+            {"target": 5432, "published": 5432, "host_ip": "[::]"},
+        ],
+    )
+    def test_it_flags_a_port_on_every_interface(self, port):
+        assert _binds_all_interfaces(port)
+
+    @pytest.mark.parametrize(
+        "port",
+        [
+            "127.0.0.1:5432:5432",
+            "127.0.0.1:5432:5432/tcp",
+            "[::1]:5432:5432",
+            "::1:5432:5432",
+            {"target": 5432, "published": 5432, "host_ip": "127.0.0.1"},
+            {"target": 5432, "published": 5432, "host_ip": "::1"},
+        ],
+    )
+    def test_it_accepts_a_loopback_port(self, port):
+        assert not _binds_all_interfaces(port)
+
+
+class TestTheDatabasePort:
+    def test_no_database_port_binds_every_interface(self):
+        ports = _compose()["services"]["db"].get("ports") or []
+
+        offenders = [p for p in ports if _binds_all_interfaces(p)]
+        assert offenders == [], f"the db service publishes on every interface: {offenders}"
+
+    def test_the_default_still_publishes_it_on_this_machine(self):
+        """The host-side MCP setup in the README and the contributor setup use 127.0.0.1:5432."""
+        ports = _compose()["services"]["db"].get("ports") or []
+
+        assert "127.0.0.1:5432:5432" in ports

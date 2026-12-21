@@ -119,3 +119,62 @@ def test_croniter_and_what_it_pulls_in_are_pinned_to_a_range():
     text = (REPO / "pyproject.toml").read_text()
     for requirement in ('"croniter>=7.0.0,<8"', '"python-dateutil>=4.0.0,<5"', '"tzdata>=2026.6"'):
         assert requirement in text, requirement
+
+
+class TestFollowUpDocs:
+    """What the scheduler follow-ups and the MCP purge change has to be said in plain words."""
+
+    def setup_method(self):
+        self.readme = (REPO / "README.md").read_text()
+        self.scheduling = _section(self.readme, "Scheduling").lower()
+        self.threat = re.sub(r"\s+", " ", (REPO / "docs" / "threat-model.md").read_text().lower())
+
+    def test_both_places_say_what_debug_logging_does(self):
+        for text in (re.sub(r"\s+", " ", self.scheduling), self.threat):
+            assert "log_level=debug" in text
+            assert "tracebacks" in text
+            assert "unredacted" in text
+            assert "info" in text
+
+    def test_the_readme_says_what_a_timed_out_purge_does(self):
+        text = re.sub(r"\s+", " ", self.scheduling)
+        assert "10 minutes" in text
+        assert "rolls back completely" in text
+        assert "fails again" in text
+        assert "schedule list" in text
+
+    def test_the_readme_says_pgbouncer_rejects_the_option(self):
+        text = re.sub(r"\s+", " ", self.scheduling)
+        assert "pgbouncer" in text
+        assert "options" in text
+        assert "directly" in text
+
+    def test_the_readme_says_the_mcp_purge_deletes_nothing(self):
+        text = re.sub(r"\s+", " ", self.readme)
+        assert "`purge_forgotten` deletes nothing" in text
+        assert "there is no command to restore a forgotten memory" in text
+        assert "docker compose exec app memory-vault purge-forgotten --older-than <days>" in text
+        assert "blocking `memory-vault purge-forgotten`" in text
+
+    def test_no_text_still_says_mcp_can_purge(self):
+        for name in ("README.md", "docs/threat-model.md"):
+            text = re.sub(r"\s+", " ", (REPO / name).read_text())
+            assert "and the MCP tool are unchanged" not in text
+            assert "Permanently delete memories forgotten more than N days ago |" not in text
+            assert "immediate `forget` and `purge_forgotten`" not in text
+
+    def test_the_threat_model_names_what_an_agent_can_still_do(self):
+        assert "no mcp tool deletes a memory for good" in self.threat
+        assert "purge-forgotten --older-than 0" in self.threat
+        assert "which memories match" in self.threat
+        assert "guidance, not a control" in self.threat
+
+    def test_the_threat_model_says_the_database_port_is_loopback_only(self):
+        assert "127.0.0.1:5432" in self.threat
+        assert "28.0.0" in self.threat
+        assert "28.3.3" in self.threat
+        assert "cve-2025-54388" in self.threat
+
+    def test_the_readme_database_port_text_no_longer_says_expose_it(self):
+        assert "make sure port 5432 is exposed" not in self.readme
+        assert "127.0.0.1:5432" in self.readme
