@@ -8,6 +8,7 @@ Tools:
     recall         — search memory with hybrid search (vector + full-text + RRF)
     remember       — store a new memory
     forget         — soft-delete a memory chunk
+    purge_forgotten — count forgotten memories a purge would delete (deletes nothing)
     memory_status  — system health + statistics
 
 Resources:
@@ -38,6 +39,7 @@ if _project_root not in sys.path:
     sys.path.insert(0, _project_root)
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.types import ToolAnnotations  # noqa: E402
 
 from memory_vault import __version__  # noqa: E402
 from memory_vault.models.db import (  # noqa: E402
@@ -52,7 +54,7 @@ from memory_vault.services.embedding import MODEL_NAME, embed  # noqa: E402
 from memory_vault.services.ingestion import _run_extraction  # noqa: E402
 from memory_vault.services.maintenance import (  # noqa: E402
     DEFAULT_PURGE_AGE_DAYS,
-    purge_forgotten_memories,
+    count_matching_forgotten,
 )
 from memory_vault.services.search import (  # noqa: E402
     hybrid_search,
@@ -490,8 +492,9 @@ async def forget(chunk_id: str) -> str:
     """
     Soft-delete a memory chunk by ID.
 
-    The chunk is removed from search results but stays in the database
-    for potential recovery. Sets importance to 0 and marks it in metadata.
+    The chunk is removed from search results but stays in the database until a
+    person purges it. There is no command to restore a forgotten memory today.
+    Sets importance to 0 and marks it in metadata.
 
     Args:
         chunk_id: The UUID of the chunk to forget.
@@ -545,25 +548,30 @@ async def forget(chunk_id: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-@mcp.tool()
+# Annotations for the tool below. The MCP specification treats a tool with none
+# as possibly destructive, and this one deletes nothing. The HTTP transport
+# registers the tools a second time and carries these over.
+PURGE_FORGOTTEN_ANNOTATIONS = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
+
+
+@mcp.tool(annotations=PURGE_FORGOTTEN_ANNOTATIONS)
 async def purge_forgotten(older_than_days: int = DEFAULT_PURGE_AGE_DAYS) -> str:
     """
-    Permanently delete memories that were forgotten a while ago.
+    Count the forgotten memories a purge would delete. This tool deletes nothing.
 
     `forget` is a soft delete: the memory stops appearing in search but the row
-    stays, so it can be recovered. Nothing removed it afterwards, so a vault
-    that is edited often accumulated one dead row per edit forever.
+    stays. Nothing removes it afterwards unless a person runs the purge. This
+    tool does not run it. It returns how many forgotten memories are at least
+    `older_than_days` old, and the command that deletes them for good.
 
-    This is the deliberate, irreversible half. Nothing runs it unless you ask:
-    there is no timer unless you start `memory-vault scheduler` and add a
-    purge schedule yourself, and a scheduled purge keeps at least 7 days. It
-    only touches memories already marked forgotten, never active ones.
+    Do not run that command yourself. Show it to the user and let them decide.
+    Deleting is permanent, and there is no command to restore a forgotten
+    memory today. The count does not show which memories match, and a value
+    below 7 includes memories forgotten in the last week.
 
     Args:
-        older_than_days: Only purge memories forgotten at least this many days
-            ago. The default keeps a month of recovery, so purging right after
-            an accidental forget still spares it. Pass 0 to purge every
-            forgotten memory regardless of age.
+        older_than_days: Count only memories forgotten at least this many days
+            ago. The default is 30. Pass 0 to count every forgotten memory.
     """
     if not await _ensure_db():
         return _dumps({"success": False, "error": "Database offline"})
@@ -572,14 +580,23 @@ async def purge_forgotten(older_than_days: int = DEFAULT_PURGE_AGE_DAYS) -> str:
         return _dumps({"success": False, "error": "older_than_days cannot be negative."})
 
     try:
-        counts = await purge_forgotten_memories(older_than_days)
+        matching = await count_matching_forgotten(older_than_days)
+        command = f"memory-vault purge-forgotten --older-than {older_than_days}"
 
         return _dumps(
             {
                 "success": True,
-                "purged": counts["purged"],
-                "remaining": counts["remaining"],
+                "deleted": 0,
+                "matching": matching,
                 "older_than_days": older_than_days,
+                "command": command,
+                "message": (
+                    f"Nothing was deleted. {matching} forgotten memory(ies) are at least "
+                    f"{older_than_days} day(s) old. Running `{command}` deletes them for good. "
+                    "Do not run this command yourself. Show it to the user and let them "
+                    "decide. The count does not show which memories match, and a value "
+                    "below 7 includes memories forgotten in the last week."
+                ),
             }
         )
 
@@ -698,8 +715,8 @@ async def memory_status() -> str:
                 "active_chunks": active_chunks,
                 # The difference was already derivable, but only by subtracting.
                 # Naming it makes accumulation something an operator can see
-                # rather than compute — and it is what tells them whether
-                # purge_forgotten is worth running.
+                # rather than compute — and it is what tells them whether a
+                # purge (the CLI command or a schedule) is worth running.
                 "forgotten_chunks": total_chunks - active_chunks,
                 "chunks_per_space": spaces,
                 "queries_24h": ql["cnt"] if ql else 0,

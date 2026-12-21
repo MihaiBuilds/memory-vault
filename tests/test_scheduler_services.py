@@ -1,9 +1,10 @@
 """
 The shared purge and warm-up functions.
 
-The CLI, the MCP tool and the scheduler all call these, so the scheduler never
-imports `memory_vault.mcp.server` and the warm-up the scheduler runs is the
-same one `tests/test_warm_index.py` EXPLAINs.
+The CLI and the scheduler call the purge, and the MCP tool calls the count
+that goes with it, so the scheduler never imports `memory_vault.mcp.server` and
+the warm-up the scheduler runs is the same one `tests/test_warm_index.py`
+EXPLAINs.
 """
 
 from __future__ import annotations
@@ -55,21 +56,24 @@ class TestPurge:
     async def test_default_age_constant_is_thirty(self):
         assert maintenance.DEFAULT_PURGE_AGE_DAYS == 30
 
-    async def test_mcp_tool_goes_through_the_service(self, monkeypatch):
+    async def test_mcp_tool_goes_through_the_count(self, monkeypatch):
         from memory_vault.mcp import server
 
         calls = []
 
         async def _fake(days):
             calls.append(days)
-            return {"purged": 7, "remaining": 3}
+            return 7
 
-        monkeypatch.setattr(server, "purge_forgotten_memories", _fake)
+        monkeypatch.setattr(server, "count_matching_forgotten", _fake)
 
         result = json.loads(await server.purge_forgotten(older_than_days=12))
 
         assert calls == [12]
-        assert result == {"success": True, "purged": 7, "remaining": 3, "older_than_days": 12}
+        assert result["success"] is True
+        assert result["matching"] == 7
+        assert result["deleted"] == 0
+        assert result["command"] == "memory-vault purge-forgotten --older-than 12"
 
     async def test_mcp_tool_still_refuses_negative_ages(self):
         from memory_vault.mcp import server

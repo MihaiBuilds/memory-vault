@@ -239,8 +239,10 @@ async def _cmd_warm_index() -> None:
 async def _cmd_purge_forgotten(older_than_days: int) -> None:
     """Permanently delete memories forgotten more than `older_than_days` ago.
 
-    Exposed on the CLI as well as over MCP so an operator can schedule it —
-    their cron, their retention policy, their machine. Memory Vault runs no
+    This is where a person deletes forgotten memories. The MCP tool of the same
+    name only counts them and prints this command; it never deletes. It is also
+    here so an operator can schedule it — their cron, their retention policy,
+    their machine. Memory Vault runs no
     timer unless you start one (`memory-vault scheduler`, off by default, and
     a scheduled purge keeps at least 7 days); deleting someone's notes should
     be something they asked for, not something that happens while they are

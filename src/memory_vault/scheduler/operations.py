@@ -25,8 +25,8 @@ from memory_vault.services.maintenance import (
 )
 
 # A scheduled purge keeps at least a week of forgotten memories, so an
-# accidental `forget` can still be undone after an unattended run. Manual
-# purges (CLI and MCP) are not limited by this.
+# accidental `forget` can be caught after an unattended run. A manual purge on
+# the CLI is not limited by this. The MCP tool never deletes.
 MIN_SCHEDULED_PURGE_DAYS = 7
 # Far above any sensible retention, and far below Postgres integer overflow in
 # make_interval. A larger value only makes the purge delete less.
