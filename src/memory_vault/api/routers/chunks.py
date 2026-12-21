@@ -90,12 +90,7 @@ async def forget_chunk(chunk_id: UUID) -> ForgetResponse:
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chunk not found")
 
-    meta = row["metadata"] or {}
-    if isinstance(meta, str):
-        try:
-            meta = json.loads(meta)
-        except (json.JSONDecodeError, TypeError):
-            meta = {}
+    meta = parse_metadata(row["metadata"])
 
     if meta.get("forgotten"):
         raise HTTPException(
