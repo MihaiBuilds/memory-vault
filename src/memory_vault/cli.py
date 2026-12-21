@@ -318,6 +318,7 @@ async def _cmd_ingest(file_path: str, space: str) -> None:
 
 async def _cmd_search(query: str, space: str | None, limit: int) -> None:
     from memory_vault.models.db import close_pool, init_pool
+    from memory_vault.scheduler.schedules import printable
     from memory_vault.services.search import hybrid_search, resolve_space_names
 
     await init_pool()
@@ -336,12 +337,16 @@ async def _cmd_search(query: str, space: str | None, limit: int) -> None:
     print(f"Results: {len(results)} ({elapsed_ms}ms)\n")
 
     for i, r in enumerate(results, 1):
-        print(f"  [{i}] {r.similarity:.4f}  [{r.space}]  {r.source or 'unknown'}")
+        # Stored text goes through printable(): a memory, its source or a space
+        # name can hold terminal escape sequences.
+        print(
+            f"  [{i}] {r.similarity:.4f}  [{printable(r.space)}]  {printable(r.source or 'unknown')}"
+        )
         # Show first 200 chars of content
         preview = r.content[:200].replace("\n", " ")
         if len(r.content) > 200:
             preview += "..."
-        print(f"      {preview}")
+        print(f"      {printable(preview)}")
         print()
 
 
@@ -438,9 +443,14 @@ async def _cmd_space(args) -> None:
             if not rows:
                 print("No spaces yet.")
                 return
+            from memory_vault.scheduler.schedules import printable
+
             print(f"{'NAME':<20} {'CHUNKS':<8} DESCRIPTION")
             for r in rows:
-                print(f"{r['name']:<20} {r['chunks']:<8} {r['description'] or ''}")
+                print(
+                    f"{printable(r['name']):<20} {r['chunks']:<8} "
+                    f"{printable(r['description'] or '')}"
+                )
     finally:
         await close_pool()
 
