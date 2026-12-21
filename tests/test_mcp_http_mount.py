@@ -659,3 +659,23 @@ class TestStreamableHttp:
             r = await client.post(STREAMABLE_URL, json=_INITIALIZE, headers=headers)
 
         assert r.status_code == 200, "the app's lifespan must start the session manager"
+
+
+async def test_http_registers_every_stdio_tool(monkeypatch):
+    """The HTTP transport names its tools one by one, so a new one can be left out."""
+    from mcp.server.mcpserver import MCPServer
+
+    import memory_vault.mcp.server as mcp_server
+
+    added = []
+    real = MCPServer.add_tool
+
+    def spy(self, fn, *args, **kwargs):
+        added.append(fn.__name__)
+        return real(self, fn, *args, **kwargs)
+
+    monkeypatch.setattr(MCPServer, "add_tool", spy)
+    http_transport.build_mcp_http_app()
+
+    stdio = {t.name for t in await mcp_server.mcp.list_tools()}
+    assert stdio <= set(added), f"missing on HTTP: {stdio - set(added)}"

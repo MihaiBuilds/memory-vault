@@ -195,7 +195,7 @@ Three things are deliberate about this stack:
 
 ## MCP Integration (Claude Desktop & Claude Code)
 
-Memory Vault exposes six tools via the [Model Context Protocol](https://modelcontextprotocol.io/) so Claude can read and write memories during any conversation.
+Memory Vault exposes seven tools via the [Model Context Protocol](https://modelcontextprotocol.io/) so Claude can read and write memories during any conversation.
 
 ### Tools
 
@@ -206,6 +206,7 @@ Memory Vault exposes six tools via the [Model Context Protocol](https://modelcon
 | `forget` | Soft-delete a memory by chunk ID |
 | `purge_forgotten` | Count the forgotten memories a purge would delete, and give the command. **Deletes nothing** |
 | `move_memory` | Move a memory to another space, rebuilding its graph entries |
+| `list_memories` | List the memories in a space, newest or most important first, with paging and short previews (read-only) |
 | `memory_status` | Database health, chunk counts, embedding model info |
 
 **`purge_forgotten` deletes nothing.** An agent can be steered by text inside a

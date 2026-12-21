@@ -171,6 +171,7 @@ def build_mcp_http_app() -> TransportRouter:
     from memory_vault.mcp.server import (
         PURGE_FORGOTTEN_ANNOTATIONS,
         forget,
+        list_memories,
         memory_status,
         move_memory,
         purge_forgotten,
@@ -210,7 +211,7 @@ def build_mcp_http_app() -> TransportRouter:
     # it with the stdio instance, but the functions themselves are ordinary
     # importable callables. Reaching into a private attribute would work today
     # and break silently the first time the SDK renames it.
-    for tool in (recall, remember, forget, move_memory, memory_status):
+    for tool in (recall, remember, forget, move_memory, list_memories, memory_status):
         http_server.add_tool(tool)
     # `add_tool` takes the function alone, so the annotations the decorator set
     # on the stdio instance are passed again here.

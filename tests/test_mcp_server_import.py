@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-TOOL_NAMES = ("recall", "remember", "forget", "memory_status", "move_memory")
+TOOL_NAMES = ("recall", "remember", "forget", "memory_status", "move_memory", "list_memories")
 
 
 def test_mcp_server_module_imports_cleanly():
@@ -74,6 +74,8 @@ async def test_registered_tools_advertise_their_arguments():
     assert "chunk_id" in tools["forget"].input_schema.get("properties", {})
     for name in ("chunk_id", "target_space"):
         assert name in tools["move_memory"].input_schema.get("properties", {})
+    for name in ("space", "limit", "offset", "sort", "include_forgotten", "preview_chars"):
+        assert name in tools["list_memories"].input_schema.get("properties", {})
 
     # The docstring is what a client shows a user; an empty description means
     # the tool arrived without its explanation.
