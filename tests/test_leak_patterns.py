@@ -64,6 +64,14 @@ MUST_MATCH = {
     "on a disk whose name has a space": "/Volumes/My Disk" + HOME,
     "a Windows home seen from WSL": "/mnt/c" + HOME,
     "climbing into it": ".." + HOME,
+    "after an escaped newline": "line one\\n" + HOME,
+    "after an escaped tab": "col\\t" + HOME,
+    "after the -I compiler flag": "gcc -I" + HOME,
+    "after the -L linker flag": "gcc -L" + HOME,
+    "after a/ in git diff --no-index": "--- a" + HOME,
+    "after b/ in git diff --no-index": "+++ b" + HOME,
+    "after vscode://file": "vscode://file" + HOME,
+    "after file://localhost": "file://localhost" + HOME,
 }
 
 MUST_NOT_MATCH = {

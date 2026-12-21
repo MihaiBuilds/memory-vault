@@ -21,7 +21,9 @@ memory[[:space:]]+chunk[[:space:]]+[a-f0-9]{8}
 # Absolute paths from a development machine. The first line needs something other
 # than a letter, digit, '.', '_' or '-' before the path, so a web URL that holds a
 # /users/ segment does not match. The second adds back the prefixes that rule skips:
-# Docker Desktop's mount, the data volume, another disk, WSL, and a path that climbs.
+# Docker Desktop's mount, the data volume, another disk, WSL, a path that climbs,
+# one after an escaped \n or \t, after -I or -L, after a/ or b/ (git diff --no-index),
+# and after file://localhost or vscode://file.
 (^|[^a-z0-9._-])/Users/[a-z0-9._-]+/
-(host_mnt|/Volumes/[^/]+|/mnt/[a-z]|\.\.)/Users/[a-z0-9._-]+/
+(host_mnt|/Volumes/[^/]+|/mnt/[a-z]|\.\.|\\[a-z]|://(file|localhost)|(^|[[:space:]"])(-[IL]|[ab]))/Users/[a-z0-9._-]+/
 /home/[a-z0-9._-]+/Projects/
