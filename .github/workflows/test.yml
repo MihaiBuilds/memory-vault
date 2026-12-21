@@ -109,3 +109,55 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+  import-without-extras:
+    name: Import without extras (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+
+    # Importing opens the log file; keep it out of /var/log, which the runner
+    # user cannot write.
+    env:
+      LOG_FILE: /tmp/import-check.log
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # No cache: this job installs and runs unpinned third-party code.
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # The way the Docker images install: CPU-only torch first, then the
+      # package itself. Not editable, no extras, nothing else by hand.
+      - name: Install the way the images do (no extras)
+        run: |
+          pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir .
+
+      - name: Show what was installed
+        run: pip list
+
+      - name: Import memory_vault.api.app
+        run: python -I -c "import memory_vault.api.app"
+
+      - name: Import memory_vault.mcp.server
+        run: python -I -c "import memory_vault.mcp.server"
+
+      - name: Import memory_vault.cli
+        run: python -I -c "import memory_vault.cli"
+
+      - name: Import memory_vault.scheduler.loop
+        run: python -I -c "import memory_vault.scheduler.loop"
+
+      - name: Import memory_vault.api.server
+        run: python -I -c "import memory_vault.api.server"

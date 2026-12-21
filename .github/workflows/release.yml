@@ -39,8 +39,18 @@ jobs:
           PYPROJECT_VERSION=$(grep -E '^version[[:space:]]*=[[:space:]]*"' pyproject.toml | head -1 | sed -E 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')
           check "pyproject.toml"                    "$PYPROJECT_VERSION"
 
-          COMPOSE_APP_TAG=$(grep -E 'image:[[:space:]]+ghcr\.io/mihaibuilds/memory-vault:' docker-compose.yml | head -1 | sed -E 's/.*memory-vault:([^[:space:]]+).*/\1/')
-          check "docker-compose.yml app image tag"  "$COMPOSE_APP_TAG"
+          # Every image line is checked, the scheduler's included, not only the first.
+          COMPOSE_IMAGE_LINES=$(grep -nE 'image:[[:space:]]+ghcr\.io/mihaibuilds/memory-vault:' docker-compose.yml || true)
+          if [ -z "$COMPOSE_IMAGE_LINES" ]; then
+            echo "::error::docker-compose.yml has no ghcr.io/mihaibuilds/memory-vault image line."
+            fail=1
+          fi
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            line_no="${line%%:*}"
+            compose_tag=$(printf '%s' "$line" | sed -E 's/.*memory-vault:([^[:space:]]+).*/\1/')
+            check "docker-compose.yml:$line_no image tag" "$compose_tag"
+          done <<< "$COMPOSE_IMAGE_LINES"
 
           SERVER_JSON_VERSION=$(python -c "import json; print(json.load(open('server.json'))['version'])")
           check "server.json version"               "$SERVER_JSON_VERSION"
