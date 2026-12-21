@@ -52,14 +52,35 @@ async def _backdate_forget(chunk_id: str, days: int) -> None:
     )
 
 
+async def _backdate_forget_by_a_minute(chunk_id: str) -> None:
+    """Put `forgotten_at` a minute in the past.
+
+    `forget` stamps `forgotten_at` from this process's clock, while the count and
+    the purge compare it with Postgres's `now()`. If the two clocks differ by a
+    few milliseconds, a memory forgotten "just now" can sit a hair in the future
+    and miss a 0-day count. These tests are about what the count matches, not
+    about how well two clocks agree, so the recent memory starts a minute back.
+    A minute is still far younger than any of the 1, 7 and 30 day limits.
+    """
+    await execute_query(
+        """UPDATE chunks
+           SET metadata = jsonb_set(
+               metadata, '{forgotten_at}',
+               to_jsonb((now() - interval '1 minute')::text))
+           WHERE id = %s""",
+        (chunk_id,),
+    )
+
+
 async def _seed() -> dict[str, str]:
-    """One memory forgotten 60 days ago, one forgotten just now, one active."""
+    """One memory forgotten 60 days ago, one forgotten a minute ago, one active."""
     old = await _remember(OLD_TEXT)
     recent = await _remember("Carol met Dan in Paris, a memory forgotten just now.")
     active = await _remember("Erin works with Postgres in Berlin, a memory that stays.")
     await mcp.forget(chunk_id=old)
     await _backdate_forget(old, 60)
     await mcp.forget(chunk_id=recent)
+    await _backdate_forget_by_a_minute(recent)
     return {"old": old, "recent": recent, "active": active}
 
 
