@@ -98,12 +98,28 @@ class TestThreatModel:
         assert "7 days" in paragraph
 
 
-def test_changelog_unreleased_names_the_opt_in():
+def _changelog_section(heading_start: str) -> str:
     text = (REPO / "CHANGELOG.md").read_text()
-    unreleased = text[text.index("## [Unreleased]") : text.index("## [1.7.0]")]
-    assert "scheduler" in unreleased.lower()
-    assert "### Added" in unreleased
-    assert "opt-in" in unreleased.lower() or "off by default" in unreleased.lower()
+    start = text.index(heading_start)
+    return text[start : text.index("\n## [", start + 1)]
+
+
+def test_changelog_names_the_opt_in_scheduler():
+    section = _changelog_section("## [1.8.0]")
+    assert "scheduler" in section.lower()
+    assert "### Added" in section
+    assert "opt-in" in section.lower() or "off by default" in section.lower()
+
+
+def test_changelog_explains_the_mcp_purge_change_and_the_upgrade():
+    section = " ".join(_changelog_section("## [1.8.0]").split())
+    assert "`purge_forgotten` no longer deletes anything" in section
+    assert "`purged` or `remaining`" in section
+    assert "memory-vault purge-forgotten --older-than <days>" in section
+    assert "`010_schedules.sql` runs on its own when the Docker image starts" in section
+    assert "run `memory-vault migrate`" in section
+    assert "127.0.0.1:5432" in section
+    assert "Manual purges over the CLI and MCP are unchanged" not in section
 
 
 def test_the_old_changelog_history_is_left_alone():

@@ -5,7 +5,15 @@ All notable changes to Memory Vault are documented here.
 The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.8.0] — 2026-12-21
+
+This release adds the opt-in scheduler, and changes two things you may notice:
+the MCP tool `purge_forgotten` no longer deletes anything, and the bundled
+`docker-compose.yml` publishes the database on this machine only.
+
+Upgrading: migration `010_schedules.sql` runs on its own when the Docker image
+starts. Without Docker, run `memory-vault migrate`. The scheduler stays off
+until you start it.
 
 ### Added
 
@@ -16,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them. Cron is standard 5-field, in UTC. Missed runs are skipped, not caught
   up, and a second scheduler against the same database exits.
   - A scheduled purge keeps at least 7 days of forgotten memories, with no way
-    to lower it. Manual purges over the CLI and MCP are unchanged.
+    to lower it. A manual `memory-vault purge-forgotten` is unchanged, and the
+    MCP tool `purge_forgotten` no longer deletes (see Changed).
   - Schedules can only be created from the command line, not over REST or MCP.
   - In Docker it is a `scheduler` service under a compose profile, so
     `docker compose up` does not start it. It publishes no port and runs no
@@ -26,6 +35,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     adapted from The Brain (MIT): https://github.com/MihaiBuilds/the-brain
   - Migration `010_schedules.sql` adds the `schedules` table.
 - `docs/threat-model.md` has a section on the scheduler.
+
+### Changed
+
+- **The MCP tool `purge_forgotten` no longer deletes anything.** It says how
+  many forgotten memories match, and gives the command to run. To delete them,
+  run `memory-vault purge-forgotten --older-than <days>` yourself (with Docker,
+  `docker compose exec app memory-vault purge-forgotten --older-than <days>`),
+  or add a purge schedule. A script that read `purged` or `remaining` from the
+  reply must change: the reply now has `deleted` (always 0), `matching`,
+  `command` and `message`. The tool keeps its name, and CLI and scheduled purges
+  work as before. A purge is permanent, and there is no command to restore a
+  forgotten memory yet. The README suggests blocking the purge command in an
+  agent's own permission settings if it has a shell.
+- **The bundled `docker-compose.yml` publishes the database on this machine
+  only** (`127.0.0.1:5432`). It used to publish port 5432 on every network
+  interface with the published default password, so anyone who could reach the
+  host's port had the whole database. If you connect to the database from the
+  same machine, nothing changes. If you rely on another machine reaching it,
+  change the `ports:` line of the `db` service on purpose, and set your own
+  password first. The README explains running the `memory-vault-mcp` image on the
+  compose network, which does not need the published port.
+- **The scheduler gives up on a statement after 10 minutes**, so one hung
+  operation cannot hold the loop for good. A purge that hits the limit rolls
+  back completely and fails again on each run, until you purge by hand. The
+  scheduler must connect to Postgres directly, not through PgBouncer.
+- `schedule add`, `list` and `remove` say "run `memory-vault migrate`" in one
+  line when the `schedules` table does not exist yet, instead of a traceback.
+- Scheduler log lines write a schedule's name escaped, so a name edited in the
+  database cannot break a line.
+
+### Fixed
+
+- **A search query with a lone surrogate no longer fails (#299).** A lone
+  surrogate (half of a character pair, for example from a JSON `\ud800` escape
+  or an invalid byte on the command line) made search fail with a server error.
+  It now counts as a space, as control characters already did, and the query log
+  holds the cleaned text.
+- ARCHITECTURE.md lines that no longer matched the code are corrected (#300).
+
+### Security
+
+- **More secret forms are hidden** in the scheduler's stored and logged error
+  text: `Authorization: Basic` and `Token` values, keys such as `SECRET_KEY`,
+  `private_key`, `passphrase` and `credential`, quotes that are never closed,
+  backslash-escaped quotes, and whole `mv_` tokens.
+- **`memory-vault diagnose` hides more:** `mv_` tokens whatever characters they
+  hold (about three in four were left partly or wholly in clear), and
+  `PASSWORD '...'` as Postgres logs it for a failed `CREATE ROLE`.
+- **Terminal output is cleaned.** `memory-vault search` and `space list` print
+  stored text safely, and invisible and reordering characters, such as the
+  right-to-left override, are replaced in the output.
+- The database helpers log the SQL and the exception's class at the default
+  level, and keep the traceback, which can quote values, for `LOG_LEVEL=DEBUG`.
+  With `DEBUG`, the scheduler writes full tracebacks, with unredacted error
+  text, to its log file; the README and the threat model say so.
 
 ## [1.7.2] — 2026-12-20
 

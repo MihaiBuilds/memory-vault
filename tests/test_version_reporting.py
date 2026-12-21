@@ -36,11 +36,45 @@ def test_pyproject_version_matches_installed():
     assert match.group(1) == __version__
 
 
+def _compose_image_tags(text: str) -> list[str]:
+    """The tag of every `ghcr.io/mihaibuilds/memory-vault:` image line, in file order."""
+    return re.findall(r"ghcr\.io/mihaibuilds/memory-vault:([^\s]+)", text)
+
+
 def test_docker_compose_app_image_tag_matches_installed():
     text = (REPO_ROOT / "docker-compose.yml").read_text()
-    match = re.search(r"ghcr\.io/mihaibuilds/memory-vault:([^\s]+)", text)
-    assert match is not None, "docker-compose.yml has no memory-vault image reference"
-    assert match.group(1) == __version__
+    tags = _compose_image_tags(text)
+    assert tags, "docker-compose.yml has no memory-vault image reference"
+    assert tags[0] == __version__
+
+
+def test_docker_compose_every_image_tag_matches_installed():
+    """The `scheduler` service runs the same image as `app`, so both lines move together."""
+    text = (REPO_ROOT / "docker-compose.yml").read_text()
+    tags = _compose_image_tags(text)
+    assert len(tags) >= 2, f"expected the app and scheduler image lines, found {tags}"
+    assert set(tags) == {__version__}, f"image tags {tags} must all be {__version__}"
+
+
+class TestTheComposeCheckSeesTheSchedulerLine:
+    """A check that reads only the first image line would pass these."""
+
+    SAMPLE = (
+        "services:\n"
+        "  app:\n    image: ghcr.io/mihaibuilds/memory-vault:{app}\n"
+        "  scheduler:\n    image: ghcr.io/mihaibuilds/memory-vault:{scheduler}\n"
+    )
+
+    def test_it_reads_both_lines(self):
+        text = self.SAMPLE.format(app="1.8.0", scheduler="1.7.0")
+
+        assert _compose_image_tags(text) == ["1.8.0", "1.7.0"]
+
+    def test_only_the_scheduler_line_differing_is_a_mismatch(self):
+        text = self.SAMPLE.format(app=__version__, scheduler="0.0.1")
+
+        assert _compose_image_tags(text)[0] == __version__, "the first line alone would pass"
+        assert set(_compose_image_tags(text)) != {__version__}, "the full check must fail"
 
 
 def test_server_json_version_matches_installed():
