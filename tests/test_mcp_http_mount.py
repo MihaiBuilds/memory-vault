@@ -671,7 +671,10 @@ async def test_http_registers_every_stdio_tool(monkeypatch):
     real = MCPServer.add_tool
 
     def spy(self, fn, *args, **kwargs):
-        added.append(fn.__name__)
+        # The stdio decorator also calls `add_tool`; counting it would let this
+        # pass if the stdio module were first imported after the patch.
+        if self is not mcp_server.mcp:
+            added.append(fn.__name__)
         return real(self, fn, *args, **kwargs)
 
     monkeypatch.setattr(MCPServer, "add_tool", spy)
