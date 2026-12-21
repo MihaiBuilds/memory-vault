@@ -466,53 +466,66 @@ def _format_schedule_result(result) -> str:
 
 
 async def _cmd_schedule(args) -> None:
+    import psycopg.errors
+
     from memory_vault.models.db import close_pool, init_pool
     from memory_vault.scheduler import schedules
 
     printable = schedules.printable
     await init_pool()
     try:
-        if args.schedule_cmd == "add":
-            try:
-                row = await schedules.add_schedule(args.name, args.cron, args.op, args.older_than)
-            except schedules.ScheduleError as e:
-                print(f"Schedule not added: {e}")
-                sys.exit(1)
-            print(f"Schedule added: {row['name']} (next run {str(row['next_run_at'])[:19]} UTC)")
-        elif args.schedule_cmd == "remove":
-            if await schedules.remove_schedule(args.name):
-                print(f"Schedule removed: {args.name}")
-            else:
-                print(f"No schedule named: {args.name}")
-                sys.exit(1)
-        elif args.schedule_cmd == "list":
-            rows = await schedules.list_schedules()
-            if not rows:
-                print("No schedules yet. Add one with: memory-vault schedule add --help")
-                return
-            print(
-                f"{'NAME':<20} {'CRON (UTC)':<16} {'OPERATION':<16} {'AGE(d)':<7} "
-                f"{'NEXT RUN':<20} {'ENABLED':<8} {'LAST':<8} LAST RESULT"
-            )
-            for r in rows:
-                age = "-" if r["purge_age_days"] is None else printable(r["purge_age_days"])
-                last = printable(r["last_status"] or "-")
-                result = _format_schedule_result(r["last_result"])
-                print(
-                    f"{printable(r['name']):<20} {printable(r['cron_expression']):<16} "
-                    f"{printable(r['operation']):<16} "
-                    f"{age:<7} {str(r['next_run_at'])[:19]:<20} "
-                    f"{'yes' if r['enabled'] else 'no':<8} {last:<8} {result}"
-                )
+        try:
+            await _run_schedule_command(args, schedules, printable)
+        except psycopg.errors.UndefinedTable:
+            # Migration 010 creates the table. Any other database error is not
+            # caught here: it still surfaces as it did before.
+            print("The schedules table does not exist yet. Run: memory-vault migrate")
+            sys.exit(1)
     finally:
         await close_pool()
 
 
+async def _run_schedule_command(args, schedules, printable) -> None:
+    if args.schedule_cmd == "add":
+        try:
+            row = await schedules.add_schedule(args.name, args.cron, args.op, args.older_than)
+        except schedules.ScheduleError as e:
+            print(f"Schedule not added: {e}")
+            sys.exit(1)
+        print(f"Schedule added: {row['name']} (next run {str(row['next_run_at'])[:19]} UTC)")
+    elif args.schedule_cmd == "remove":
+        if await schedules.remove_schedule(args.name):
+            print(f"Schedule removed: {args.name}")
+        else:
+            print(f"No schedule named: {args.name}")
+            sys.exit(1)
+    elif args.schedule_cmd == "list":
+        rows = await schedules.list_schedules()
+        if not rows:
+            print("No schedules yet. Add one with: memory-vault schedule add --help")
+            return
+        print(
+            f"{'NAME':<20} {'CRON (UTC)':<16} {'OPERATION':<16} {'AGE(d)':<7} "
+            f"{'NEXT RUN':<20} {'ENABLED':<8} {'LAST':<8} LAST RESULT"
+        )
+        for r in rows:
+            age = "-" if r["purge_age_days"] is None else printable(r["purge_age_days"])
+            last = printable(r["last_status"] or "-")
+            result = _format_schedule_result(r["last_result"])
+            print(
+                f"{printable(r['name']):<20} {printable(r['cron_expression']):<16} "
+                f"{printable(r['operation']):<16} "
+                f"{age:<7} {str(r['next_run_at'])[:19]:<20} "
+                f"{'yes' if r['enabled'] else 'no':<8} {last:<8} {result}"
+            )
+
+
 async def _cmd_scheduler() -> int:
     from memory_vault.models.db import close_pool, init_pool
-    from memory_vault.scheduler.loop import run_scheduler
+    from memory_vault.scheduler.loop import connection_options, run_scheduler
 
-    await init_pool()
+    # The statement timeout applies to this command's connections only.
+    await init_pool(options=connection_options())
     try:
         return await run_scheduler()
     finally:

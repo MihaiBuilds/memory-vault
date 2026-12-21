@@ -528,3 +528,59 @@ class TestEveryFormStaysOutOfTheLog:
         row = await _row()
         for piece in pieces:
             assert piece not in (row["last_error"] or "")
+
+
+class TestOneLogFormatForScheduleNames:
+    """A name edited in the database can hold a newline; the log must not break a line."""
+
+    NAME = "evil\nname"
+
+    @pytest.fixture
+    def operation(self, monkeypatch):
+        def _install(*, error=None):
+            async def run(arguments):
+                if error:
+                    raise error
+                return {"success": True}
+
+            original = operations.OPERATIONS["warm-index"]
+            monkeypatch.setitem(
+                operations.OPERATIONS, "warm-index", Operation(check=original.check, run=run)
+            )
+
+        return _install
+
+    async def test_a_successful_run_logs_the_name_escaped(self, operation, caplog):
+        operation()
+        await _insert(self.NAME)
+
+        with caplog.at_level(logging.INFO):
+            await loop.tick(NOW)
+
+        lines = [r.getMessage() for r in caplog.records if "Scheduled run:" in r.getMessage()]
+        assert len(lines) == 1
+        assert "\n" not in lines[0]
+        assert repr(self.NAME) in lines[0]
+
+    async def test_a_failed_run_logs_the_name_escaped(self, operation, caplog):
+        operation(error=RuntimeError("boom"))
+        await _insert(self.NAME)
+
+        with caplog.at_level(logging.INFO):
+            await loop.tick(NOW)
+
+        assert len(caplog.records) >= 2
+        for record in caplog.records:
+            assert "\n" not in record.getMessage()
+        failed = [
+            r.getMessage() for r in caplog.records if "Scheduled run failed" in r.getMessage()
+        ]
+        assert len(failed) == 1
+        assert repr(self.NAME) in failed[0]
+
+    def test_no_other_format_is_left_in_the_source(self):
+        import inspect
+
+        source = inspect.getsource(loop)
+        assert "schedule=%s" not in source
+        assert "Schedule %s" not in source

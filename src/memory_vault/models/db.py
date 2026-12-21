@@ -25,12 +25,18 @@ async def init_pool(
     min_size: int = 2,
     max_size: int = 10,
     conninfo: str | None = None,
+    options: str | None = None,
 ) -> AsyncConnectionPool:
     """Create and open the async connection pool.
 
     ``conninfo`` overrides the runtime credentials; the migration path passes
     ``settings.migration_database_url`` so DDL runs as a role the serving pool
     does not use. Everything else leaves it unset.
+
+    ``options`` is a libpq ``options`` string (for example
+    ``-c statement_timeout=600000``) applied to every connection in the pool. It
+    is passed as a keyword argument, never pasted into the conninfo. Only the
+    scheduler sets it; the API, MCP and other commands keep the server default.
 
     On any failure during construction, ``open()``, or the post-open
     dimension check, the partially-initialized pool is closed on a
@@ -52,7 +58,11 @@ async def init_pool(
         # while idle — common when the DB is across a network link — is handed
         # out and the first query on it fails.
         check=AsyncConnectionPool.check_connection,
-        kwargs={"row_factory": dict_row, "autocommit": False},
+        kwargs={
+            "row_factory": dict_row,
+            "autocommit": False,
+            **({"options": options} if options else {}),
+        },
     )
     try:
         await pool.open()

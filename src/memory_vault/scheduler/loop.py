@@ -46,8 +46,26 @@ logger = logging.getLogger(__name__)
 POLL_INTERVAL_SECONDS = 10
 MAX_ERROR_LENGTH = 300
 
+# Every connection `memory-vault scheduler` opens gives up on a statement that
+# runs this long. Far above a normal purge or index warm-up, short enough that
+# a hung statement does not hold the loop for good. A constant, not a setting:
+# there is nothing to validate and nothing to mis-set.
+STATEMENT_TIMEOUT_MS = 10 * 60 * 1000
+
 # A fixed key, so every scheduler against one database contends for one lock.
 ADVISORY_LOCK_KEY = 0x4D56534348  # "MVSCH"
+
+
+def connection_options() -> str:
+    """The libpq `options` string that sets the statement timeout.
+
+    Passed to `psycopg` as a keyword argument, never pasted into a connection
+    URL. The value must be a positive integer: 0 would turn the timeout off.
+    """
+    value = STATEMENT_TIMEOUT_MS
+    if type(value) is not int or value <= 0:
+        raise ValueError("the scheduler's statement timeout must be a positive whole number")
+    return f"-c statement_timeout={value}"
 
 
 def shorten_error(error: object) -> str:
@@ -137,7 +155,7 @@ async def _fire_one(schedule: dict[str, Any], now: datetime) -> None:
 
     if status == "ok" and result is not None:
         logger.info(
-            "Scheduled run: schedule=%s operation=%s arguments=%s %s",
+            "Scheduled run: schedule=%r operation=%s arguments=%s %s",
             name,
             operation_name,
             arguments,
@@ -145,7 +163,7 @@ async def _fire_one(schedule: dict[str, Any], now: datetime) -> None:
         )
     else:
         logger.warning(
-            "Scheduled run failed: schedule=%s operation=%s arguments=%s error=%s",
+            "Scheduled run failed: schedule=%r operation=%s arguments=%s error=%s",
             name,
             operation_name,
             arguments,
@@ -183,7 +201,9 @@ async def acquire_lock() -> psycopg.AsyncConnection | None:
     lock lives on the connection, so a pooled connection would not do: it goes
     back to the pool and the lock goes with it.
     """
-    conn = await psycopg.AsyncConnection.connect(settings.database_url, autocommit=True)
+    conn = await psycopg.AsyncConnection.connect(
+        settings.database_url, autocommit=True, options=connection_options()
+    )
     try:
         cur = await conn.execute("SELECT pg_try_advisory_lock(%s)", (ADVISORY_LOCK_KEY,))
         row = await cur.fetchone()

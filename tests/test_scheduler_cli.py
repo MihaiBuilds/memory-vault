@@ -300,3 +300,64 @@ class TestCommandLine:
         assert seen["cron"] == "0 3 * * *"
         assert seen["op"] == "purge-forgotten"
         assert seen["older_than"] == "9"
+
+
+class TestMigrationNotRun:
+    """Without migration 010 there is no `schedules` table. Say what to do, not a traceback."""
+
+    @pytest.fixture
+    def table_missing(self, monkeypatch):
+        import psycopg.errors
+
+        async def _missing(*args, **kwargs):
+            raise psycopg.errors.UndefinedTable('relation "schedules" does not exist')
+
+        for name in ("add_schedule", "remove_schedule", "list_schedules"):
+            monkeypatch.setattr(schedules, name, _missing)
+
+    @pytest.mark.parametrize("command", ["add", "list", "remove"])
+    async def test_each_command_names_migrate_and_exits_non_zero(
+        self, command, table_missing, keep_pool_open, capsys
+    ):
+        args = argparse.Namespace(
+            command="schedule",
+            schedule_cmd=command,
+            name="nightly",
+            cron="0 3 * * *",
+            op="purge-forgotten",
+            older_than=None,
+        )
+
+        with pytest.raises(SystemExit) as exit_info:
+            await cli._cmd_schedule(args)
+
+        out = capsys.readouterr()
+        assert exit_info.value.code == 1
+        assert "memory-vault migrate" in out.out
+        assert "Traceback" not in out.out + out.err
+        assert out.out.strip().count("\n") == 0, "one line"
+
+    async def test_other_database_errors_are_not_swallowed(self, monkeypatch, keep_pool_open):
+        import psycopg.errors
+
+        async def _broken(*args, **kwargs):
+            raise psycopg.errors.InsufficientPrivilege("permission denied for table schedules")
+
+        monkeypatch.setattr(schedules, "list_schedules", _broken)
+
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            await cli._cmd_schedule(argparse.Namespace(command="schedule", schedule_cmd="list"))
+
+    async def test_the_real_missing_table_gets_the_same_message(
+        self, keep_pool_open, capsys, monkeypatch
+    ):
+        # Hide the real table for the length of the command, and put it back after.
+        await execute_query("ALTER TABLE schedules RENAME TO schedules_hidden")
+        try:
+            with pytest.raises(SystemExit) as exit_info:
+                await cli._cmd_schedule(argparse.Namespace(command="schedule", schedule_cmd="list"))
+        finally:
+            await execute_query("ALTER TABLE schedules_hidden RENAME TO schedules")
+
+        assert exit_info.value.code == 1
+        assert "memory-vault migrate" in capsys.readouterr().out
