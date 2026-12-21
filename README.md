@@ -768,7 +768,8 @@ What to know:
   has no limit. It shows in `memory-vault schedule list` and in the log.
 - **PgBouncer rejects the `options` start-up parameter** the limit is sent in
   (unless it is set to ignore it), so the scheduler must connect to Postgres
-  directly, not through a pooler.
+  directly, not through a pooler. If PgBouncer ignores the parameter, the
+  scheduler has no statement timeout at all.
 - **Run `memory-vault migrate` first.** If `schedule add`, `list` or `remove` says
   the schedules table does not exist, migration 010 has not run yet. The Docker
   image runs it on start.

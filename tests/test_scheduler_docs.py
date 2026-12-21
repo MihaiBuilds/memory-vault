@@ -159,6 +159,10 @@ class TestFollowUpDocs:
         assert "fails again" in text
         assert "schedule list" in text
 
+    def test_the_readme_says_an_ignored_option_means_no_timeout(self):
+        text = re.sub(r"\s+", " ", self.scheduling).lower()
+        assert "if pgbouncer ignores the parameter, the scheduler has no statement timeout" in text
+
     def test_the_readme_says_pgbouncer_rejects_the_option(self):
         text = re.sub(r"\s+", " ", self.scheduling)
         assert "pgbouncer" in text
