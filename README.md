@@ -808,7 +808,7 @@ If you're running on a small box (4 GB total RAM or less, e.g. a tiny VPS), you 
 
 ### v1.0 limitations (honest)
 
-- **English-only NER.** `en_core_web_sm` is English-trained; non-English text gets little to no useful entity extraction. Hybrid search and chat work fine in any language — only the auto-extracted knowledge graph is English-limited.
+- **English-only NER.** `en_core_web_sm` is English-trained; non-English text gets little to no useful entity extraction. Hybrid search and chat are set up for English too: keyword search uses PostgreSQL's `english` text search configuration, and the embedding model (`all-MiniLM-L6-v2`) lists English as its language. You can store and search text in other languages, but search quality for it has not been measured.
 - **NER is context-dependent.** spaCy decides PERSON vs. ORG based on the surrounding sentence. The same name can land as both Person and Project entities depending on syntactic role.
 - **No fuzzy entity matching.** "PostgreSQL" and "Postgres" are separate entities. No alias merging in v1.0.
 - **No re-extraction on edit.** If you forget a chunk and re-ingest a corrected version, the new entities are added; the old ones aren't cleaned up automatically.
@@ -845,7 +845,7 @@ Yes. The MCP integration is one of three interfaces. The REST API and dashboard 
 
 ### What languages does NER support?
 
-English only in v1.0. The default spaCy model is English-trained — non-English text gets little to no useful entity extraction. No multilingual NER in v1.0. Hybrid search and chat work fine in any language; only the auto-extracted knowledge graph is English-limited.
+English only in v1.0. The default spaCy model is English-trained — non-English text gets little to no useful entity extraction. No multilingual NER in v1.0. Hybrid search and chat are set up for English too: keyword search uses PostgreSQL's `english` text search configuration, and the embedding model (`all-MiniLM-L6-v2`) lists English as its language. You can store and search text in other languages, but search quality for it has not been measured.
 
 ### How much disk and RAM does it need?
 
