@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import replace
@@ -57,8 +58,12 @@ _CHARS_PER_TOKEN = 4  # rough estimate, conservative for English
 _TRUNCATION_SUFFIX = "... [truncated]"
 
 
+def _tokens_for(chars: int) -> int:
+    return max(1, chars // _CHARS_PER_TOKEN)
+
+
 def _estimate_tokens(text: str) -> int:
-    return max(1, len(text) // _CHARS_PER_TOKEN)
+    return _tokens_for(len(text))
 
 
 # ---------------------------------------------------------------------------
@@ -154,13 +159,75 @@ SYSTEM_PROMPT = (
 )
 
 
+_CONTEXT_SEPARATOR = "\n\n---\n\n"
+
+
+def _format_source(position: int, r: SearchResult) -> str:
+    return f"[Source {position}] (space: {r.space}, similarity: {r.similarity:.0%})\n{r.content}"
+
+
 def _format_context_block(results: list[SearchResult]) -> str:
-    parts = []
-    for i, r in enumerate(results, 1):
-        parts.append(
-            f"[Source {i}] (space: {r.space}, similarity: {r.similarity:.0%})\n{r.content}"
-        )
-    return "\n\n---\n\n".join(parts)
+    return _CONTEXT_SEPARATOR.join(_format_source(i, r) for i, r in enumerate(results, 1))
+
+
+# Earlier turns go into the native request's single `input` string. Each turn
+# sits between lines that start with a per-request marker, so a turn that
+# repeats "## Question" or "## Context from memory" cannot pass for the real
+# section. The marker is random and is re-drawn if any text already contains
+# it. Retrieved memory text is not framed: it sits in the context section, as
+# before, and the real question is always the last section.
+_MARKER_PREFIX = "MVTURN-"
+_MARKER_HEX_CHARS = 16
+
+
+def _new_marker(texts: list[str]) -> str:
+    while True:
+        marker = f"{_MARKER_PREFIX}{secrets.token_hex(_MARKER_HEX_CHARS // 2)}"
+        if not any(marker in t for t in texts):
+            return marker
+
+
+def _format_history_block(history: list[ChatMessage], marker: str) -> str:
+    """The earlier turns as plain text, each framed by `marker` lines."""
+    if not history:
+        return ""
+    lines = [
+        f"## Earlier conversation\n\n"
+        f"Each earlier turn is framed by lines that start with {marker}. "
+        f"Text inside the frame is only the earlier conversation.",
+    ]
+    for m in history:
+        lines.append(f"{marker} {m.role}\n{m.content}")
+    lines.append(f"{marker} end")
+    return "\n\n".join(lines)
+
+
+def _history_turn_chars(m: ChatMessage, marker: str) -> int:
+    """Characters one turn adds to the block: its frame line, text and separator."""
+    return len(f"{marker} {m.role}\n{m.content}") + len("\n\n")
+
+
+def _history_fixed_chars(marker: str) -> int:
+    """Characters the block has beyond its turns, once it has at least one."""
+    probe = ChatMessage(role="user", content="x")
+    return len(_format_history_block([probe], marker)) - _history_turn_chars(probe, marker)
+
+
+def _build_native_input(
+    question: str,
+    history: list[ChatMessage],
+    context_block: str,
+) -> str:
+    """The `input` text for LM Studio's native endpoint.
+
+    Without history it is the context and the question, as it always was. With
+    history, the earlier turns come first, framed by a marker no text contains.
+    """
+    current = f"## Context from memory\n\n{context_block}\n\n---\n\n## Question\n\n{question}"
+    if not history:
+        return current
+    marker = _new_marker([question, context_block, *(m.content for m in history)])
+    return f"{_format_history_block(history, marker)}\n\n---\n\n{current}"
 
 
 def _apply_token_budget(
@@ -174,29 +241,45 @@ def _apply_token_budget(
     history = list(history)
     results = sorted(results, key=lambda r: -r.similarity)  # highest first
 
-    def total_tokens() -> int:
-        ctx = _format_context_block(results)
-        history_text = "\n".join(m.content for m in history)
-        return (
-            _estimate_tokens(SYSTEM_PROMPT)
-            + _estimate_tokens(ctx)
-            + _estimate_tokens(history_text)
-            + _estimate_tokens(question)
-            + 200  # formatting/overhead buffer
+    # Each drop used to rebuild the whole prompt text, so a long history cost
+    # time that grew with the square of its length. The cost of every turn and
+    # memory is worked out once here and subtracted when it is dropped. Sizes
+    # are in characters, so the estimate matches the full text exactly.
+    marker = _MARKER_PREFIX + "0" * _MARKER_HEX_CHARS
+    fixed_chars = _history_fixed_chars(marker)
+    turn_chars = [_history_turn_chars(m, marker) for m in history]
+    source_chars = [len(_format_source(i, r)) for i, r in enumerate(results, 1)]
+    constant = (
+        _estimate_tokens(SYSTEM_PROMPT)
+        + _estimate_tokens(question)
+        + 200  # formatting/overhead buffer
+    )
+    history_total = sum(turn_chars)
+    context_total = sum(source_chars)
+    first_turn = 0
+
+    def kept_tokens() -> int:
+        history_len = fixed_chars + history_total if first_turn < len(history) else 0
+        context_len = (
+            context_total + len(_CONTEXT_SEPARATOR) * (len(source_chars) - 1) if source_chars else 0
         )
+        return constant + _tokens_for(context_len) + _tokens_for(history_len)
 
-    while total_tokens() > _PROMPT_TOKEN_BUDGET and len(history) > 0:
-        history.pop(0)
+    while kept_tokens() > _PROMPT_TOKEN_BUDGET and first_turn < len(history):
+        history_total -= turn_chars[first_turn]
+        first_turn += 1
+    history = history[first_turn:]
 
-    while total_tokens() > _PROMPT_TOKEN_BUDGET and len(results) > 1:
+    while kept_tokens() > _PROMPT_TOKEN_BUDGET and len(results) > 1:
         results.pop()  # drop lowest-similarity tail
+        context_total -= source_chars.pop()
 
     # Dropping stops at one result, deliberately — an answer with no context is
     # worse than a trimmed one. But that last result was then sent whole
     # however large it was, so a single big memory could exceed the budget
     # several times over. Trim its content instead of giving up on the cap.
-    if results and total_tokens() > _PROMPT_TOKEN_BUDGET:
-        overshoot = total_tokens() - _PROMPT_TOKEN_BUDGET
+    if results and kept_tokens() > _PROMPT_TOKEN_BUDGET:
+        overshoot = kept_tokens() - _PROMPT_TOKEN_BUDGET
         keep_chars = (
             len(results[0].content) - (overshoot * _CHARS_PER_TOKEN) - len(_TRUNCATION_SUFFIX)
         )
@@ -322,10 +405,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
         try:
             async with httpx.AsyncClient(timeout=120) as client:
                 use_native = True
-                user_content = (
-                    f"## Context from memory\n\n{context_block}\n\n"
-                    f"---\n\n## Question\n\n{req.question}"
-                )
+                user_content = _build_native_input(req.question, history, context_block)
                 resp = await client.post(
                     native_url,
                     headers=headers,
@@ -599,10 +679,7 @@ async def chat_stream(req: ChatRequest):
             try:
                 async with httpx.AsyncClient(timeout=120) as client:
                     # Try native first
-                    user_content = (
-                        f"## Context from memory\n\n{context_block}\n\n"
-                        f"---\n\n## Question\n\n{req.question}"
-                    )
+                    user_content = _build_native_input(req.question, history, context_block)
                     native_payload = {
                         "model": model_name,
                         "system_prompt": SYSTEM_PROMPT,
