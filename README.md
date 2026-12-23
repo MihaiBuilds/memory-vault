@@ -46,12 +46,22 @@ That's it. PostgreSQL + pgvector + Memory Vault, running and ready. Migrations r
 # Check it's working
 docker compose exec app memory-vault status
 
-# Ingest a file
-docker compose exec app memory-vault ingest /path/to/file.md --space default
-
 # Search
 docker compose exec app memory-vault search "your query here"
 ```
+
+To add a file, use the dashboard's **Ingest** page, or upload it through the API. Create a token first (it is shown once, copy it), then send the file from the folder you are in:
+
+```bash
+docker compose exec app memory-vault token create quickstart
+export MV_TOKEN=mv_...   # paste the token it printed
+curl -X POST http://localhost:8000/api/ingest/file \
+  -H "Authorization: Bearer $MV_TOKEN" \
+  -F "file=@notes.md" \
+  -F "space=default"
+```
+
+`memory-vault ingest <path>` inside the container only sees files inside the container, not the folders of your computer, so a path from your computer gives "File not found" there. Use it on the host (see the [No-Docker quick start](#no-docker-quick-start)) or mount a folder into the container.
 
 Data persists in a Docker volume — `docker compose down` and `up` again, your memories are still there.
 
@@ -474,7 +484,7 @@ replacement, and enabling it changes nothing for existing clients.
 
 Memory Vault includes a chat page that lets you talk to your own memories using a local LLM — no cloud, no OpenAI key, no telemetry. The dashboard runs hybrid search against your vault, builds a context block from the top hits, and streams the answer back from a model running on your machine.
 
-**Sources are shown with every answer.** Every response includes the exact chunks the LLM used, with similarity scores and content previews. Click any source to verify the answer is grounded in your data, not invented. This is the differentiator vs. opaque chat-over-docs tools — you always know what the model saw.
+**Sources are shown with every answer.** Every response includes the exact chunks the LLM used, with similarity scores. Click **show** under an answer to list them; hover a source for a short preview of its text, and click it to read the full memory in the side panel. Check that the answer is grounded in your data, not invented. This is the differentiator vs. opaque chat-over-docs tools — you always know what the model saw.
 
 ### Setup
 
@@ -483,14 +493,14 @@ Memory Vault uses **LM Studio** as the local LLM provider in v1.0.
 1. Download and install [LM Studio](https://lmstudio.ai/).
 2. Load a **non-thinking** model — Qwen2.5 (7B+), Llama 3 (8B+), or similar. Avoid Qwen3, DeepSeek-R1, and o1-style reasoning models — they emit chain-of-thought into the answer and break the RAG flow.
 3. Start the local server (LM Studio → Developer tab → Start Server). Default address: `http://localhost:1234`.
-4. Open the Memory Vault dashboard → **Chat** page → ⚙️ **Settings** → confirm the Local LLM URL points at your LM Studio instance. The model is auto-detected.
+4. Open the Memory Vault dashboard → **Chat** page → **Settings** → confirm the Local LLM URL points at your LM Studio instance. The model is auto-detected. **New chat** clears the conversation.
 
 That's it. Ask a question; the dashboard retrieves relevant chunks, sends them with your question to LM Studio, and streams the answer back.
 
 ### How it works
 
 1. Hybrid search retrieves the top chunks for your question (same engine as `/api/search` and MCP `recall`)
-2. Top hits are packed into a 6,000-token context budget — oldest history dropped first, then lowest-similarity chunks
+2. Top hits and your earlier turns are packed into a 6,000-token context budget. The earlier turns of the chat go to the model with each question, so a follow-up such as "explain that again" has its context; when the budget is full, the oldest turns are dropped first, then the lowest-similarity chunks
 3. LM Studio generates an answer streamed token-by-token via Server-Sent Events
 4. Sources arrive **first** in the stream, so the UI shows "based on N memories" before tokens start flowing
 
@@ -636,11 +646,21 @@ Memory Vault ships with a web UI baked into the same Docker image as the API —
 Six pages:
 
 - **Chat** — talk to your vault with a local LLM, sources shown for every answer (default landing page)
-- **Search** — hybrid search with space filter, similarity scores, expandable hit content
-- **Browse** — paginated chunk list with space + sort filters, two-step inline delete
-- **Graph** — force-directed knowledge graph (Cytoscape.js), pan/zoom, click a node to see its mentions and related entities, filters for space / type / min-mentions / max-nodes
-- **Ingest** — paste text or upload files (one at a time in v1.0), per-file status, batch summary
-- **Stats** — system health, total chunks, spaces table with visual distribution, auto-refresh every 30s
+- **Search** — hybrid search with space filter, similarity scores, and the full text of every hit
+- **Browse** — paginated chunk list with space + sort filters, two-step inline forget (see below)
+- **Graph** — force-directed knowledge graph (Cytoscape.js), pan/zoom, click a node to see its mentions and related entities, filters for space / type / min-mentions / max-nodes, and a **Read these memories** link for the memories behind an entity
+- **Ingest** — paste text or upload files (one at a time in v1.0), per-file status, batch summary; you can create a new space from the space dropdown
+- **Stats** — system health, total chunks, spaces table with visual distribution, the search quality card, a warning for a very large space, and deleting a space; auto-refresh every 30s
+
+### Forgetting a memory
+
+On the Browse page, **Forget** asks once more ("Forget? It is hidden, not erased."). A forgotten memory is hidden from search, chat and the lists, but its text stays in the database, and over the REST API it can still be read with `include_forgotten=true`. To remove forgotten memories for good, run the purge command:
+
+```bash
+docker compose exec app memory-vault purge-forgotten
+```
+
+By default it removes only memories forgotten 30 or more days ago; `--older-than <days>` changes that. A purge is permanent. The command line is described under [MCP Integration](#mcp-integration-claude-desktop--claude-code).
 
 ### Access
 
@@ -796,18 +816,83 @@ What to know:
 
 Memory Vault ships with `maintenance_work_mem = 1 GB` as the default in the bundled `docker-compose.yml`. The stock PostgreSQL default is 64 MB, which makes HNSW index builds on pgvector painfully slow once your corpus grows past a few thousand chunks.
 
-If you're running on a host with **16 GB of RAM or more**, bumping this to 2 GB gives noticeably faster index rebuilds with no downside. Edit the `command:` block in `docker-compose.yml`:
+If you're running on a host with **16 GB of RAM or more**, bumping this to 2 GB gives faster index rebuilds, as long as you raise the container's shared memory with it. Postgres builds a big vector index in parallel, in shared memory of the size of `maintenance_work_mem`, and Docker gives a container only 64 MB unless told otherwise. If the shared memory is smaller, a restore or `REINDEX` of a few thousand memories or more drops the vector index and only writes `could not resize shared memory segment` to the database log. The bundled file sets `shm_size: 1536m` for the 1 GB setting; for 2 GB, edit the `command:` block and `shm_size` together in `docker-compose.yml`, keeping `shm_size` above `maintenance_work_mem`:
 
 ```yaml
 db:
   image: pgvector/pgvector:pg16
+  shm_size: 3gb
   command:
     - postgres
     - -c
     - maintenance_work_mem=2GB
 ```
 
-If you're running on a small box (4 GB total RAM or less, e.g. a tiny VPS), you may want to drop this back down to 256 MB so the rest of the system has breathing room. Memory Vault still works at the stock 64 MB default — it's just slower on large index rebuilds.
+If you're running on a small box (4 GB total RAM or less, e.g. a tiny VPS), you may want to drop this back down to 256 MB so the rest of the system has breathing room. Memory Vault still works at the stock 64 MB default — it's just slower on large index rebuilds. If you lower the setting, `shm_size` can stay as it is.
+
+---
+
+## Backup and restore
+
+Back up the database with `pg_dump` in its custom format, from the `db` service:
+
+```bash
+docker compose exec -T db pg_dump -U memory_vault -Fc memory_vault > memory_vault.dump
+```
+
+`-T` keeps Docker from changing the binary output. The file holds everything, including memory text, token hashes and the search history, so keep it as private as the database.
+
+To restore on a new machine, or into a fresh volume, start only the database. The image creates an empty `memory_vault` database; restore into it, then start everything:
+
+```bash
+docker compose up -d db
+docker compose exec -T db pg_restore -U memory_vault -d memory_vault < memory_vault.dump
+docker compose up -d
+```
+
+`pg_restore` ends with `errors ignored on restore` and exit code 1. The errors to expect are lines like `role "memory_vault_app" does not exist` on `GRANT` and `ALTER DEFAULT PRIVILEGES` statements: they are the grants for the optional [least-privilege roles](docs/threat-model.md#least-privilege-database-roles), which a new database does not have, and your data is not affected. If you use those roles, create them before you restore and the errors do not appear. Any other error is worth reading.
+
+**Check the result** before you rely on it. The row count must match the one before the dump, and the vector index must be back (the second number must be 1):
+
+```bash
+docker compose exec -T db psql -U memory_vault -d memory_vault -c "SELECT count(*) FROM chunks" -c "SELECT count(*) FROM pg_indexes WHERE indexname = 'chunks_embedding_idx'"
+```
+
+If the index is missing, the database log has `could not resize shared memory segment`: the `db` service has too little shared memory (see [Performance Tuning](#performance-tuning)). Fix `shm_size`, then build the index again:
+
+```bash
+docker compose exec -T db psql -U memory_vault -d memory_vault -c "CREATE INDEX chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops)"
+```
+
+**Never restore into a database the app has already started on.** Its tables exist already, so the restore fails on them with `already exists` errors and ends with the same `errors ignored` line and exit code 1 as a harmless restore, and the data you meant to bring back can be missing. Restore into an empty database only. To try a restore without touching your data, make a second database and restore into that:
+
+```bash
+docker compose exec -T db createdb -U memory_vault restore_test
+docker compose exec -T db pg_restore -U memory_vault -d restore_test < memory_vault.dump
+```
+
+---
+
+## Starting at boot
+
+In the bundled `docker-compose.yml`, `db` and `app` (and `scheduler`) have `restart: unless-stopped`. Memory Vault starts again after a reboot, a Docker restart or a crash, until you run `docker compose stop` or `docker compose down`. After a reboot Docker starts the containers without waiting for each other, so `app` can start before the database is ready; it then waits up to 30 seconds, exits, and Docker starts it again until the database answers.
+
+To turn it off, delete the `restart: unless-stopped` lines (all of them) and run `docker compose up -d` again. For containers that are already running, this takes effect at once:
+
+```bash
+docker update --restart=no $(docker compose ps -q)
+```
+
+## Renaming a space whose name ends in a line break
+
+Older versions accepted a space name that ends in a line break, which looks the same as the name without it. To see whether you have one, and to rename it (here `work` followed by a line break becomes `work`), run:
+
+```bash
+docker compose exec db psql -U memory_vault -d memory_vault -c "SELECT id, name, length(name) FROM memory_spaces ORDER BY id"
+docker compose exec db psql -U memory_vault -d memory_vault -c "UPDATE memory_spaces SET name = 'work' WHERE name = E'work\n'"
+```
+
+The memories and graph entries of a space follow the rename, because they are stored by the space's number. If a space called `work` exists already, the rename is refused: pick another name, or move the memories to the other space first.
 
 ---
 
@@ -821,6 +906,8 @@ If you're running on a small box (4 GB total RAM or less, e.g. a tiny VPS), you 
 - **No re-extraction on edit.** If you forget a chunk and re-ingest a corrected version, the new entities are added; the old ones aren't cleaned up automatically.
 - **Single-instance.** No multi-user / multi-tenant. One vault per deployment. Team features are PRO.
 - **LM Studio only for chat.** No Ollama provider in v1.0.
+- **The meaning search reads the first 240 words or so.** The embedding model reads about 256 tokens, roughly the first 240 words, of each memory. Words after that do not change how the memory ranks in the meaning search; the keyword search still sees all of the text. A long note works better stored as several shorter memories.
+- **Re-importing a changed file keeps the old parts.** Importing the same file twice adds nothing, but importing a changed file adds its new parts next to the old ones, and a new section at the top of a file makes the parts below it appear twice. Forget the old parts first if you want only the new version.
 
 ---
 
