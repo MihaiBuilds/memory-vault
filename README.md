@@ -864,7 +864,7 @@ Yes. Each instance is a single `docker compose up`. Use separate compose project
 
 ### What happens to my data on future updates?
 
-Migrations are versioned and forward-only. To update, change both `memory-vault` image tags in your `docker-compose.yml` to the new version and keep your other settings. If you never changed that file, `git pull` does it for you. Then `docker compose pull && docker compose up -d` runs new migrations on start. If you use the scheduler, run `docker compose --profile scheduler pull && docker compose --profile scheduler up -d` instead. If your MCP client runs the `memory-vault-mcp` image, change its tag to the new version too. Schema changes will be additive within v1.x — no destructive migrations on a minor version bump. That's part of the v1.x semver promise.
+Migrations are versioned and forward-only. To update, change both `memory-vault` image tags in your `docker-compose.yml` to the new version and keep your other settings. If you cloned the repository and never changed that file, `git pull` does it for you. Then `docker compose pull && docker compose up -d` runs new migrations on start. If you use the scheduler, run `docker compose --profile scheduler pull && docker compose --profile scheduler up -d` instead. If your MCP client runs the `memory-vault-mcp` image, change its tag to the new version too. Schema changes will be additive within v1.x — no destructive migrations on a minor version bump. That's part of the v1.x semver promise.
 
 ---
 

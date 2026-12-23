@@ -13,9 +13,9 @@ purges that run one after the other within a space. It adds no migration and no
 new dependency.
 
 Upgrading: we recommend it. In your `docker-compose.yml`, change both
-`memory-vault` image tags to 1.8.1 and keep your other settings. If you never
-changed that file, `git pull` does it for you. Then run `docker compose pull`
-and `docker compose up -d`. If you use the scheduler, run
+`memory-vault` image tags to 1.8.1 and keep your other settings. If you cloned
+the repository and never changed that file, `git pull` does it for you. Then run
+`docker compose pull` and `docker compose up -d`. If you use the scheduler, run
 `docker compose --profile scheduler pull` and
 `docker compose --profile scheduler up -d` instead. If your MCP client runs the
 `memory-vault-mcp` image, change its tag to 1.8.1 too.
