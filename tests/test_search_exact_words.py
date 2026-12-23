@@ -203,6 +203,66 @@ class TestWordListChoice:
         assert words == ["a1", "b2", "c3", "d4", "e5", "f6", "g7", "h8"]
 
 
+class TestReservedPlacesInTheAnyWordSearch:
+    async def _crowd(self, question: str, extra: list[tuple[str, bool]], crowd_words: str):
+        """120 memories near the question by meaning, plus `extra` ones far from it."""
+        rng = np.random.default_rng(7)
+        base = embed(question)
+        rows = [(f"note {i}: {crowd_words}", _near(base, rng), False) for i in range(120)]
+        far = _far_vector(base)
+        rows += [(text, far if is_far else _near(base, rng), False) for text, is_far in extra]
+        return await _insert(rows)
+
+    async def test_code_is_found_when_another_word_of_the_question_is_in_two_other_memories(self):
+        question = _long_question("INV-10432")
+        ids = await self._crowd(
+            question,
+            [
+                ("Settled INV-10432 yesterday after the audit.", True),
+                ("Hamburg office moved to a new street.", False),
+                ("Hamburg trip report for the spring.", False),
+            ],
+            "supplier paid late delivery fee, check invoice notes",
+        )
+        results, _, _ = await hybrid_search(question, limit=10)
+        assert ids[120] in [r.chunk_id for r in results]
+
+    async def test_two_codes_in_one_question_each_find_their_own_memory(self):
+        question = "compare invoice INV-10432 with INV-20871"
+        ids = await self._crowd(
+            question,
+            [
+                ("Settled INV-10432 yesterday after the audit.", True),
+                ("Refunded INV-20871 last week after the audit.", True),
+            ],
+            "compare invoice notes and reminders",
+        )
+        results, _, _ = await hybrid_search(question, limit=10)
+        found = [r.chunk_id for r in results]
+        assert ids[120] in found
+        assert ids[121] in found
+
+    async def test_a_common_number_gives_no_reserved_places(self):
+        question = "what is the 2026 forecast"
+        ids = await self._crowd(
+            question,
+            [(f"Budget 2026 line {i} is approved.", True) for i in range(30)],
+            "budget note about the plan",
+        )
+        results, _, _ = await hybrid_search(question, limit=10)
+        assert not set(ids[120:]) & {r.chunk_id for r in results}
+
+    async def test_without_digits_a_hit_needs_every_distinctive_word(self):
+        question = "alpha beta"
+        ids = await self._crowd(
+            question,
+            [("alpha only here, nothing more.", True), ("beta only here, nothing more.", True)],
+            "unrelated filler text",
+        )
+        results, _, _ = await hybrid_search(question, limit=10)
+        assert not set(ids[120:]) & {r.chunk_id for r in results}
+
+
 class TestKeyTermsAreSafeAndKeepNumbers:
     async def test_numbers_and_codes_survive_term_extraction(self):
         assert search_mod._fallback_terms("invoice INV-10432") == ["invoice", "INV-10432"]

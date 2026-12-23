@@ -660,8 +660,9 @@ async def _any_word_search(
     must not lose to the hundreds that share a word like "invoice". Each word is
     counted (up to a cap) in the memories the filters allow. Words found nowhere
     are dropped. Memories are ordered by how many distinctive words they hold,
-    rarer first, then by the common words. Only the memories that hold every
-    distinctive word may take an exact-hit place.
+    rarer first, then by the common words. A memory may take an exact-hit place
+    when it holds every distinctive word, or, if the query has distinctive words
+    with a digit, when it holds at least one of those.
     """
     words = _fallback_terms(query_text)
     if not words:
@@ -688,6 +689,11 @@ async def _any_word_search(
     rare = [(w, n) for w, n in used if n <= _RARE_WORD_MAX_MEMORIES]
     match = "(c.content_tsv @@ plainto_tsquery('english', %s))"
     rare_sql = " + ".join(f"{match}::int" for _ in rare) or "0"
+    # Distinctive words with a digit are codes and numbers. When the query has
+    # some, a hit that holds any one of them may take a reserved place; two codes
+    # in one question are usually in two different memories.
+    coded = [(w, n) for w, n in rare if any(ch.isdigit() for ch in w)]
+    coded_sql = " + ".join(f"{match}::int" for _ in coded) or "0"
     score_sql = " + ".join(f"{match}::int * %s::float8" for _ in used)
     any_sql = " || ".join("plainto_tsquery('english', %s)" for _ in used)
     # With a distinctive word in the query, only memories that hold one are
@@ -697,6 +703,7 @@ async def _any_word_search(
     or_sql = " OR ".join(match for _ in candidates)
 
     params: list[Any] = [w for w, _ in rare]
+    params.extend(w for w, _ in coded)
     for word, memories in used:
         params.extend(
             [
@@ -719,6 +726,7 @@ async def _any_word_search(
                ms.name AS space,
                c.metadata, c.importance,
                ({rare_sql}) AS rare_matched,
+               ({coded_sql}) AS coded_matched,
                ROW_NUMBER() OVER (
                    ORDER BY ({score_sql}) DESC, ts_rank(c.content_tsv, {any_sql}) DESC
                ) AS rank
@@ -730,7 +738,9 @@ async def _any_word_search(
     """  # nosec B608
     rows = await fetch_all(sql, tuple(params))
     for row in rows:
-        row["reserve"] = bool(rare) and row.pop("rare_matched") == len(rare)
+        every_rare = row.pop("rare_matched") == len(rare)
+        any_coded = row.pop("coded_matched") >= 1
+        row["reserve"] = bool(rare) and (any_coded if coded else every_rare)
     return rows
 
 
