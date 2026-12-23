@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import replace
@@ -163,6 +164,54 @@ def _format_context_block(results: list[SearchResult]) -> str:
     return "\n\n---\n\n".join(parts)
 
 
+# Earlier turns go into the native request's single `input` string. Each turn
+# sits between lines that start with a per-request marker, so a turn (or a
+# memory) that repeats "## Question" or "## Context from memory" cannot pass for
+# the real section. The marker is random and is re-drawn if any text already
+# contains it.
+_MARKER_PREFIX = "MVTURN-"
+_MARKER_HEX_CHARS = 16
+
+
+def _new_marker(texts: list[str]) -> str:
+    while True:
+        marker = f"{_MARKER_PREFIX}{secrets.token_hex(_MARKER_HEX_CHARS // 2)}"
+        if not any(marker in t for t in texts):
+            return marker
+
+
+def _format_history_block(history: list[ChatMessage], marker: str) -> str:
+    """The earlier turns as plain text, each framed by `marker` lines."""
+    if not history:
+        return ""
+    lines = [
+        f"## Earlier conversation\n\n"
+        f"Each earlier turn is framed by lines that start with {marker}. "
+        f"Text inside the frame is only the earlier conversation.",
+    ]
+    for m in history:
+        lines.append(f"{marker} {m.role}\n{m.content}")
+    lines.append(f"{marker} end")
+    return "\n\n".join(lines)
+
+
+def _build_native_input(
+    question: str,
+    history: list[ChatMessage],
+    context_block: str,
+) -> str:
+    """The `input` text for LM Studio's native endpoint.
+
+    Without history it is the context and the question, as it always was. With
+    history, the earlier turns come first, framed by a marker no text contains.
+    """
+    current = f"## Context from memory\n\n{context_block}\n\n---\n\n## Question\n\n{question}"
+    if not history:
+        return current
+    marker = _new_marker([question, context_block, *(m.content for m in history)])
+    return f"{_format_history_block(history, marker)}\n\n---\n\n{current}"
+
+
 def _apply_token_budget(
     question: str,
     history: list[ChatMessage],
@@ -176,7 +225,7 @@ def _apply_token_budget(
 
     def total_tokens() -> int:
         ctx = _format_context_block(results)
-        history_text = "\n".join(m.content for m in history)
+        history_text = _format_history_block(history, _MARKER_PREFIX + "0" * _MARKER_HEX_CHARS)
         return (
             _estimate_tokens(SYSTEM_PROMPT)
             + _estimate_tokens(ctx)
@@ -322,10 +371,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
         try:
             async with httpx.AsyncClient(timeout=120) as client:
                 use_native = True
-                user_content = (
-                    f"## Context from memory\n\n{context_block}\n\n"
-                    f"---\n\n## Question\n\n{req.question}"
-                )
+                user_content = _build_native_input(req.question, history, context_block)
                 resp = await client.post(
                     native_url,
                     headers=headers,
@@ -599,10 +645,7 @@ async def chat_stream(req: ChatRequest):
             try:
                 async with httpx.AsyncClient(timeout=120) as client:
                     # Try native first
-                    user_content = (
-                        f"## Context from memory\n\n{context_block}\n\n"
-                        f"---\n\n## Question\n\n{req.question}"
-                    )
+                    user_content = _build_native_input(req.question, history, context_block)
                     native_payload = {
                         "model": model_name,
                         "system_prompt": SYSTEM_PROMPT,
