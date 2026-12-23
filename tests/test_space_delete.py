@@ -45,6 +45,47 @@ async def _add_entity(space_id: int, name: str = "Widget") -> str:
     return str(row["id"])
 
 
+async def _add_chunk(space_id: int, content: str = "a memory") -> str:
+    row = await fetch_one(
+        "INSERT INTO chunks (space_id, content, chunk_index) VALUES (%s, %s, 0) RETURNING id",
+        (space_id, content),
+    )
+    return str(row["id"])
+
+
+async def _add_mention(entity_id: str, chunk_id: str) -> None:
+    await execute_query(
+        "INSERT INTO entity_mentions (entity_id, chunk_id, start_offset, end_offset) "
+        "VALUES (%s, %s, 0, 3)",
+        (entity_id, chunk_id),
+    )
+
+
+async def _count(sql: str, params: tuple = ()) -> int:
+    row = await fetch_one(sql, params)
+    return int(row["n"])
+
+
+async def _ingest_with_entities(space: str, text: str = "Alice works on Widget at Acme.") -> str:
+    """Ingest one memory and check, with SQL, that it really has entities."""
+    from memory_vault.services.ingestion import ingest_text
+
+    chunk_id = await ingest_text(text, space=space)
+    assert (
+        await _count("SELECT COUNT(*) AS n FROM entity_mentions WHERE chunk_id = %s", (chunk_id,))
+        >= 1
+    ), "precondition: the memory has mentions"
+    assert (
+        await _count(
+            """SELECT COUNT(DISTINCT e.id) AS n FROM entities e
+               JOIN entity_mentions m ON m.entity_id = e.id WHERE m.chunk_id = %s""",
+            (chunk_id,),
+        )
+        >= 1
+    ), "precondition: the memory has entities"
+    return chunk_id
+
+
 class TestDeletingAnEmptySpace:
     async def test_an_empty_space_is_deleted(self, client, auth_headers):
         await _make_space(client, auth_headers, "del1")
@@ -142,16 +183,22 @@ class TestASpaceWithMemoriesIsRefused:
         assert r.status_code == 409, f"expected a refusal, got {r.status_code}: {r.text}"
 
 
-class TestASpaceWithGraphEntitiesIsRefused:
+class TestASpaceWithGraphEntitiesInUseIsRefused:
     """
     `entities.space_id` is ON DELETE CASCADE, so this case fails quietly rather
     than loudly: the delete succeeds and takes the space's entities, mentions
     and relationships with it. A check that counted only chunks would let it.
+
+    Only entities in use block the delete: one that a mention or a
+    relationship still points at. An entity that nothing refers to any more
+    is a leftover, and goes with the space (see `TestLeftoverEntities`).
     """
 
-    async def test_a_space_holding_only_entities_is_refused(self, client, auth_headers):
+    async def test_a_space_holding_an_entity_in_use_is_refused(self, client, auth_headers):
         space_id = await _make_space(client, auth_headers, "de1")
-        await _add_entity(space_id)
+        other_id = await _make_space(client, auth_headers, "de1-other")
+        entity_id = await _add_entity(space_id)
+        await _add_mention(entity_id, await _add_chunk(other_id))
 
         r = await client.delete("/api/spaces/de1", headers=auth_headers)
         assert r.status_code == 409, r.text
@@ -159,7 +206,9 @@ class TestASpaceWithGraphEntitiesIsRefused:
 
     async def test_the_entity_survives_the_refusal(self, client, auth_headers):
         space_id = await _make_space(client, auth_headers, "de2")
+        other_id = await _make_space(client, auth_headers, "de2-other")
         entity_id = await _add_entity(space_id)
+        await _add_mention(entity_id, await _add_chunk(other_id))
 
         await client.delete("/api/spaces/de2", headers=auth_headers)
 
@@ -183,6 +232,186 @@ class TestASpaceWithGraphEntitiesIsRefused:
         r = await client.delete("/api/spaces/de3", headers=auth_headers)
         detail = r.json()["detail"]
         assert "memories" in detail and "graph entities" in detail, detail
+
+
+class TestLeftoverEntities:
+    """
+    Moving a memory out of a space, or purging it, deletes its mentions but
+    leaves its entities behind. Those leftovers are invisible in the graph and
+    nothing can remove them, so they must not keep the space alive.
+    """
+
+    async def test_a_space_whose_memory_was_moved_out_is_deleted(self, client, auth_headers):
+        from memory_vault.services.spaces import move_chunk
+
+        await _make_space(client, auth_headers, "mv-a")
+        await _make_space(client, auth_headers, "mv-b")
+        old_id = await _space_id("mv-a")
+        new_id = await _space_id("mv-b")
+        chunk_id = await _ingest_with_entities("mv-a")
+        assert await _count("SELECT COUNT(*) AS n FROM entities WHERE space_id = %s", (old_id,))
+
+        await move_chunk(chunk_id, "mv-b")
+        mentions_before = await _count(
+            """SELECT COUNT(*) AS n FROM entity_mentions m JOIN entities e ON e.id = m.entity_id
+               WHERE e.space_id = %s""",
+            (new_id,),
+        )
+        assert mentions_before >= 1, "precondition: the move rebuilt the graph in the new space"
+        assert await _count("SELECT COUNT(*) AS n FROM entities WHERE space_id = %s", (old_id,)), (
+            "precondition: leftovers remain in the old space"
+        )
+
+        r = await client.delete("/api/spaces/mv-a", headers=auth_headers)
+        assert r.status_code == 204, r.text
+
+        assert (
+            await _count("SELECT COUNT(*) AS n FROM entities WHERE space_id = %s", (old_id,)) == 0
+        )
+        row = await fetch_one("SELECT space_id FROM chunks WHERE id = %s", (chunk_id,))
+        assert int(row["space_id"]) == new_id
+        mentions_after = await _count(
+            """SELECT COUNT(*) AS n FROM entity_mentions m JOIN entities e ON e.id = m.entity_id
+               WHERE e.space_id = %s""",
+            (new_id,),
+        )
+        assert mentions_after == mentions_before
+
+    async def test_a_space_whose_memory_was_purged_is_deleted(self, client, auth_headers):
+        from memory_vault.services.maintenance import purge_forgotten_memories
+
+        await _make_space(client, auth_headers, "pg-a")
+        old_id = await _space_id("pg-a")
+        chunk_id = await _ingest_with_entities("pg-a")
+        forget = await client.delete(f"/api/chunks/{chunk_id}", headers=auth_headers)
+        assert forget.status_code == 200, forget.text
+        await execute_query(
+            """UPDATE chunks SET metadata = jsonb_set(
+                   metadata, '{forgotten_at}',
+                   to_jsonb((now() - make_interval(days => 40))::text))
+               WHERE id = %s""",
+            (chunk_id,),
+        )
+
+        result = await purge_forgotten_memories(30)
+        assert result["purged"] == 1
+        assert await _count("SELECT COUNT(*) AS n FROM entities WHERE space_id = %s", (old_id,)), (
+            "precondition: leftovers remain after the purge"
+        )
+
+        r = await client.delete("/api/spaces/pg-a", headers=auth_headers)
+        assert r.status_code == 204, r.text
+        assert (
+            await _count("SELECT COUNT(*) AS n FROM entities WHERE space_id = %s", (old_id,)) == 0
+        )
+
+    async def test_a_space_that_never_held_anything_is_deleted(self, client, auth_headers):
+        await _make_space(client, auth_headers, "lo-never")
+        r = await client.delete("/api/spaces/lo-never", headers=auth_headers)
+        assert r.status_code == 204, r.text
+
+    async def test_a_space_whose_memory_moved_out_without_entities_is_deleted(
+        self, client, auth_headers
+    ):
+        from memory_vault.services.spaces import move_chunk
+
+        await _make_space(client, auth_headers, "lo-a")
+        await _make_space(client, auth_headers, "lo-b")
+        chunk_id = await _add_chunk(await _space_id("lo-a"), "no names in here")
+        await move_chunk(chunk_id, "lo-b")
+
+        r = await client.delete("/api/spaces/lo-a", headers=auth_headers)
+        assert r.status_code == 204, r.text
+
+
+class TestEntitiesStillInUseBlock:
+    async def test_an_entity_mentioned_from_another_space_blocks(self, client, auth_headers):
+        a_id = await _make_space(client, auth_headers, "ub-a")
+        b_id = await _make_space(client, auth_headers, "ub-b")
+        entity_id = await _add_entity(a_id)
+        chunk_id = await _add_chunk(b_id)
+        await _add_mention(entity_id, chunk_id)
+
+        r = await client.delete("/api/spaces/ub-a", headers=auth_headers)
+        assert r.status_code == 409, r.text
+
+        assert await fetch_one("SELECT id FROM memory_spaces WHERE name = 'ub-a'") is not None
+        assert await fetch_one("SELECT id FROM entities WHERE id = %s", (entity_id,)) is not None
+        assert (
+            await _count(
+                "SELECT COUNT(*) AS n FROM entity_mentions WHERE entity_id = %s", (entity_id,)
+            )
+            == 1
+        )
+
+    async def test_an_entity_with_only_a_relationship_blocks(self, client, auth_headers):
+        """Links with no chunk are deliberate data, even though nothing writes them yet."""
+        a_id = await _make_space(client, auth_headers, "ub-r")
+        e1 = await _add_entity(a_id, "One")
+        e2 = await _add_entity(a_id, "Two")
+        await execute_query(
+            "INSERT INTO relationships (source_entity_id, target_entity_id, type, chunk_id) "
+            "VALUES (%s, %s, 'related_to', NULL)",
+            (e1, e2),
+        )
+
+        r = await client.delete("/api/spaces/ub-r", headers=auth_headers)
+        assert r.status_code == 409, r.text
+
+        assert await _count("SELECT COUNT(*) AS n FROM entities WHERE space_id = %s", (a_id,)) == 2
+        assert await _count("SELECT COUNT(*) AS n FROM relationships") == 1
+
+    async def test_a_mix_of_leftover_and_in_use_counts_only_the_one_in_use(
+        self, client, auth_headers
+    ):
+        a_id = await _make_space(client, auth_headers, "ub-m")
+        b_id = await _make_space(client, auth_headers, "ub-m-other")
+        leftover = await _add_entity(a_id, "Leftover")
+        used = await _add_entity(a_id, "Used")
+        await _add_mention(used, await _add_chunk(b_id))
+
+        r = await client.delete("/api/spaces/ub-m", headers=auth_headers)
+        assert r.status_code == 409, r.text
+        assert "(0 memories, 1 graph entities in use)" in r.json()["detail"]
+
+        assert await fetch_one("SELECT id FROM entities WHERE id = %s", (leftover,)) is not None
+        assert await fetch_one("SELECT id FROM entities WHERE id = %s", (used,)) is not None
+
+    async def test_a_forgotten_memory_that_is_not_purged_still_blocks(self, client, auth_headers):
+        await _make_space(client, auth_headers, "ub-f")
+        chunk_id = await _ingest_with_entities("ub-f")
+        forget = await client.delete(f"/api/chunks/{chunk_id}", headers=auth_headers)
+        assert forget.status_code == 200, forget.text
+        mentions = await _count(
+            "SELECT COUNT(*) AS n FROM entity_mentions WHERE chunk_id = %s", (chunk_id,)
+        )
+        entities = await _count("SELECT COUNT(*) AS n FROM entities")
+
+        r = await client.delete("/api/spaces/ub-f", headers=auth_headers)
+        assert r.status_code == 409, r.text
+
+        assert await fetch_one("SELECT id FROM chunks WHERE id = %s", (chunk_id,)) is not None
+        assert await _count("SELECT COUNT(*) AS n FROM entities") == entities
+        assert (
+            await _count(
+                "SELECT COUNT(*) AS n FROM entity_mentions WHERE chunk_id = %s", (chunk_id,)
+            )
+            == mentions
+        )
+
+    async def test_the_message_reads_exactly(self, client, auth_headers):
+        a_id = await _make_space(client, auth_headers, "ub-x")
+        b_id = await _make_space(client, auth_headers, "ub-x-other")
+        await _add_chunk(a_id)
+        await _add_chunk(a_id)
+        await _add_mention(await _add_entity(a_id), await _add_chunk(b_id))
+
+        r = await client.delete("/api/spaces/ub-x", headers=auth_headers)
+        assert r.status_code == 409
+        assert r.json()["detail"] == (
+            "Space is not empty: ub-x (2 memories, 1 graph entities in use). "
+            "Move or delete its contents first."
+        )
 
 
 class TestReservedNames:

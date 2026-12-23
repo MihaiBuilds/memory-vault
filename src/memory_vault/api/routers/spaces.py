@@ -80,14 +80,17 @@ async def remove_space(
         min_length=1,
         max_length=64,
         pattern=r"^[a-z0-9][a-z0-9-]*$",
-        description="Name of the space to delete. It must hold no memories or entities.",
+        description=(
+            "Name of the space to delete. It must hold no memories and no graph entities in use."
+        ),
     ),
 ) -> None:
-    """Delete an empty space.
+    """Delete a space that holds nothing in use.
 
-    Deliberately refuses to delete anything but an empty space: 409 rather
-    than removing someone's memories because they asked to tidy up a name.
-    See `delete_space` for why emptiness covers entities as well as chunks.
+    Deliberately refuses to delete a space that holds memories or graph
+    entities in use: 409 rather than removing someone's memories because they
+    asked to tidy up a name. Entities that nothing mentions or links to any
+    more are not in use and go with the space. See `delete_space`.
     """
     try:
         await delete_space(name)

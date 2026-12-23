@@ -16,6 +16,30 @@ from memory_vault.models.db import get_pool
 
 logger = logging.getLogger(__name__)
 
+# Lock order for everything that writes or deletes graph rows, and the one
+# place it is written down:
+#
+#   1. the memory_spaces row of the entities' space,
+#   2. then entity rows,
+#   3. then mention, relationship and chunk rows.
+#
+# `delete_space` locks the space row FOR UPDATE and only then looks at entities,
+# so it is always first. A graph write takes the space row FOR KEY SHARE before
+# its first entity. The two modes conflict, so a write and a delete never hold
+# entity rows at the same time, which rules out a deadlock between them. Two
+# writers do not conflict (KEY SHARE does not conflict with KEY SHARE), so they
+# do not wait for each other any more than before.
+#
+# It also closes a lost-write race. A write that updates an existing entity
+# touches no space row, so without this lock its mention could commit just
+# after the delete counted the space as unused, and the cascade would remove it.
+#
+# Other paths: `merge_entities` follows the same order (see services/graph.py).
+# `move_chunk` and the purge lock only chunk, mention and relationship rows,
+# never an entity row, and never the space row except for the foreign-key check
+# of a move's target space, so they cannot be part of a cycle with the delete's
+# cascade; see services/spaces.py.
+
 
 async def write_graph_for_chunk(
     chunk_id: str,
@@ -35,6 +59,22 @@ async def write_graph_for_chunk(
         pool = await get_pool()
         async with pool.connection() as conn:
             try:
+                # 0. Take the space row first (see the lock order above). If
+                #    the space is already gone, a delete committed first and
+                #    there is nothing to attach the entities to.
+                cur = await conn.execute(
+                    "SELECT id FROM memory_spaces WHERE id = %s FOR KEY SHARE",
+                    (space_id,),
+                )
+                if await cur.fetchone() is None:
+                    await conn.rollback()
+                    logger.warning(
+                        "Space %s no longer exists - graph write skipped for chunk %s",
+                        space_id,
+                        chunk_id,
+                    )
+                    return
+
                 # 1. Upsert every entity, collecting id by (lower(name), type).
                 entity_ids: dict[tuple[str, str], str] = {}
                 for ent in entities:
