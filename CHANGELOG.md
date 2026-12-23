@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Graph writes, moves and paging keep their data whole.**
+  - Two memories stored at the same moment that named the same things in a
+    different order could deadlock, and one of them silently ended with no graph
+    links. Entities are now written in a fixed order, and a write that still
+    hits a deadlock is tried again, up to three tries.
+  - Moving a memory to a space that already holds the same text (a forgotten
+    copy counts, and so does the same part of the same file) now answers 409
+    over REST and a plain message over MCP, instead of a database error. The
+    memory stays where it was.
+  - A memory that names a thing in two letter cases ("Alice Smith ... alice
+    smith") no longer gets a relationship from that entity to itself. Existing
+    ones are left as they are.
+  - Two moves of one memory at the same moment, such as a double click, no
+    longer double its mentions and relationships: one moves it, the other
+    reports that it is already there.
+  - A memory moved while its entities were still being extracted no longer ends
+    up with graph links in the space it came from, and that space can be deleted
+    again. Fixes #324.
+  - Paging through a list of memories or relationships that share one timestamp,
+    such as the parts of one imported file, no longer repeats some and skips
+    others: the sort now has `id` as a tie-breaker.
 - **A space whose memories were moved out or purged can be deleted again.**
   Moving a memory to another space, or purging a forgotten one, removes its
   mentions but leaves its entities behind, and those leftovers made the delete
