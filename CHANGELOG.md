@@ -12,15 +12,17 @@ removes graph entities no memory uses any more, and graph writes, merges and
 purges that run one after the other within a space. It adds no migration and no
 new dependency.
 
-Upgrading: no migration is needed. With login off (`API_AUTH_ENABLED=false`),
-open the dashboard by `localhost` or `127.0.0.1`, or list other names in
-`API_CORS_ORIGINS`; pages served from other origins must be listed there too.
-Use login off only on a machine no one else can reach, and publish the port as
-`127.0.0.1:8000:8000` (see the README). `API_RATE_LIMIT_PER_MIN` must be 1 or
-more, or unset; 0 or below stops the start. A batch upload above 101 MB is
-refused as a whole, so send it in parts. A purge now also removes graph
-entities that no memory uses any more. A long purge makes writes to its spaces
-wait until it ends.
+Upgrading: we recommend it. Get the new `docker-compose.yml` (`git pull`, or the
+file attached to this release), or change the image tags in yours to 1.8.1. Then
+run `docker compose pull` and `docker compose up -d`. No migration is needed.
+With login off (`API_AUTH_ENABLED=false`), open the dashboard by `localhost` or
+`127.0.0.1`, or list other names in `API_CORS_ORIGINS`; pages served from other
+origins must be listed there too. Use login off only on a machine no one else
+can reach, and publish the port as `127.0.0.1:8000:8000` (see the README).
+`API_RATE_LIMIT_PER_MIN` must be 1 or more, or unset; 0 or below stops the
+start. A batch upload above 101 MB is refused as a whole, so send it in parts. A
+purge now also removes graph entities that no memory uses any more. A long purge
+makes writes to its spaces wait until it ends.
 
 ### Fixed
 

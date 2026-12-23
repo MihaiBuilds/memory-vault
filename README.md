@@ -864,7 +864,7 @@ Yes. Each instance is a single `docker compose up`. Use separate compose project
 
 ### What happens to my data on future updates?
 
-Migrations are versioned and forward-only. `docker compose pull && docker compose up -d` runs new migrations on start. Schema changes will be additive within v1.x — no destructive migrations on a minor version bump. That's part of the v1.x semver promise.
+Migrations are versioned and forward-only. To update, get the new `docker-compose.yml` (`git pull`, or the file attached to the release), or change the image tags in yours to the new version. Then `docker compose pull && docker compose up -d` runs new migrations on start. Schema changes will be additive within v1.x — no destructive migrations on a minor version bump. That's part of the v1.x semver promise.
 
 ---
 
