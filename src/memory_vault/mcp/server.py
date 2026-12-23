@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import decimal
 import hashlib
+import inspect
 import json
 import logging
 import sys
@@ -39,9 +40,11 @@ if _project_root not in sys.path:
     sys.path.insert(0, _project_root)
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from mcp.types import ToolAnnotations  # noqa: E402
 
 from memory_vault import __version__  # noqa: E402
+from memory_vault.config import QUERY_MAX_LENGTH  # noqa: E402
 from memory_vault.models.db import (  # noqa: E402
     execute_query,
     execute_returning,
@@ -167,12 +170,40 @@ def _budget_results(results: list[dict], max_tokens: int) -> tuple[list[dict], b
 # MCP server instance
 # ---------------------------------------------------------------------------
 
+# Tools that refuse an argument they do not declare. The SDK ignores extra
+# arguments, so `recall(space=...)` would search every space without a word.
+# Filled in below, after the tool is defined, from its own signature.
+_STRICT_TOOL_ARGUMENTS: dict[str, frozenset[str]] = {}
+
+
+class _MemoryVaultServer(MCPServer):
+    """MCPServer that refuses unknown arguments for the tools listed above.
+
+    Done in `call_tool`, a public method every transport goes through, so the
+    SDK itself stays as it is.
+    """
+
+    async def call_tool(self, name, arguments, context=None):  # type: ignore[override]
+        allowed = _STRICT_TOOL_ARGUMENTS.get(name)
+        if allowed is not None:
+            unknown = sorted(str(k) for k in arguments if k not in allowed)
+            if unknown:
+                # Names only: the values the caller sent are not repeated.
+                raise ToolError(
+                    f"Error executing tool {name}: unknown argument(s): "
+                    f"{', '.join(repr(k[:40]) for k in unknown[:5])}. "
+                    f"Accepted arguments: {', '.join(sorted(allowed))}. "
+                    "To filter by memory space use `spaces`, a list of names."
+                )
+        return await super().call_tool(name, arguments, context)
+
+
 # The version is passed explicitly because `MCPServer` defaults it to an empty
 # string, and an unset version is what a client shows in its server list — so
 # every release so far has introduced itself as "memory-vault" with no version
 # at all. Read from the package rather than written here, so it cannot drift
 # from the four places a release already updates.
-mcp = MCPServer("memory-vault", version=__version__)
+mcp = _MemoryVaultServer("memory-vault", version=__version__)
 
 # ---------------------------------------------------------------------------
 # DB lifecycle
@@ -216,7 +247,8 @@ async def recall(
     Results are budgeted to fit within max_tokens to avoid flooding context.
 
     Args:
-        query: The search query — a question, topic, or keyword phrase.
+        query: The search query — a question, topic, or keyword phrase (up to 8,000
+                characters).
         spaces: Filter to specific memory spaces (e.g. ["default", "projects"]).
                 If omitted, searches all spaces.
         since: Only return memories after this date (ISO format, e.g. "2025-01-01").
@@ -227,6 +259,18 @@ async def recall(
                 something and did not — better recall, slower query. Worth
                 trying before concluding a memory is missing.
     """
+    if len(query) > QUERY_MAX_LENGTH:
+        return _dumps(
+            {
+                "status": "error",
+                "results": [],
+                "message": (
+                    f"Query is too long: {len(query):,} characters. "
+                    f"The limit is {QUERY_MAX_LENGTH:,} characters."
+                ),
+            }
+        )
+
     if not await _ensure_db():
         return _dumps(
             {
@@ -299,6 +343,9 @@ async def recall(
     except Exception as e:
         logger.exception("recall failed")
         return _dumps({"status": "error", "results": [], "message": f"Search failed: {e}"})
+
+
+_STRICT_TOOL_ARGUMENTS["recall"] = frozenset(inspect.signature(recall).parameters)
 
 
 # ---------------------------------------------------------------------------

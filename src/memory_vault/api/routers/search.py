@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from memory_vault.api.deps import require_token
 from memory_vault.api.schemas import (
@@ -14,6 +14,7 @@ from memory_vault.api.schemas import (
     SearchResponse,
 )
 from memory_vault.api.schemas import SearchRequest as _SearchRequest
+from memory_vault.config import QUERY_MAX_LENGTH
 from memory_vault.services.search import (
     SEARCH_QUALITY_WINDOW_HOURS,
     WEAK_MATCH_SIMILARITY,
@@ -37,10 +38,27 @@ router = APIRouter(prefix="/api", tags=["search"], dependencies=[Depends(require
 # Text over the length limit is cleaned as a copy cut to one character past the
 # limit, so the work stays bounded, the text is still too long, and the length
 # check answers 422 (the error echo can then be encoded).
-QUERY_MAX_LENGTH = 8_000  # the same as `SearchRequest.query` in api/schemas.py
+#
+# A field the model does not know is refused, and the error would echo its name
+# and value. Both are replaced before the check, so a lone surrogate in them
+# cannot turn the 422 into a server error either, and a long value is not sent
+# back.
 
 
 class SearchRequest(_SearchRequest):
+    @model_validator(mode="before")
+    @classmethod
+    def _unknown_fields_are_not_echoed(cls, data):
+        if not isinstance(data, dict):
+            return data
+        known = cls.model_fields
+        return {
+            (k if k in known else str(k).encode("utf-8", "replace").decode("utf-8")[:64]): (
+                v if k in known else None
+            )
+            for k, v in data.items()
+        }
+
     @field_validator("query", mode="before")
     @classmethod
     def _lone_surrogates_are_spaces(cls, value):

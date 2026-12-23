@@ -6,7 +6,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+from memory_vault.config import QUERY_MAX_LENGTH
 
 # ---------------------------------------------------------------------------
 # Health
@@ -26,13 +28,17 @@ class HealthResponse(BaseModel):
 
 
 class SearchRequest(BaseModel):
+    # A field that is not listed here is an error, not ignored: `space` instead
+    # of `spaces` would otherwise search every space without a word.
+    model_config = ConfigDict(extra="forbid")
+
     # 8 KB cap: protects the embedding model from oversized inputs without
     # constraining real-world questions (largest natural query observed in
     # internal use is ~500 chars).
     query: str = Field(
         ...,
         min_length=1,
-        max_length=8_000,
+        max_length=QUERY_MAX_LENGTH,
         examples=["how does hybrid search work"],
     )
     spaces: list[str] | None = Field(default=None, examples=[["default"]])
