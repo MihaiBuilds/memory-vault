@@ -82,12 +82,12 @@ class _CountingPool(AsyncConnectionPool):
                 return
             await super().putconn(conn)
 
-    async def close(self, timeout: float = 5.0) -> None:
+    async def close(self, *args, **kwargs) -> None:
         nudger, self._nudger = self._nudger, None
         if nudger is not None and not nudger.done():
             nudger.cancel()
             await asyncio.gather(nudger, return_exceptions=True)
-        await super().close(timeout)
+        await super().close(*args, **kwargs)
 
     async def putconn(self, conn) -> None:
         self.in_use -= 1
