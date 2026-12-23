@@ -19,12 +19,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+import psycopg
+
 from memory_vault.config import settings
 from memory_vault.models.db import (
     execute_query,
     fetch_all,
-    fetch_all_with_setting,
     fetch_one,
+    get_pool,
 )
 from memory_vault.services.embedding import _get_model, embed, embed_batch
 
@@ -173,6 +175,37 @@ _RECENCY_MAX_BOOST = 0.05
 _EF_SEARCH_MIN = 1
 _EF_SEARCH_MAX = 1000
 
+# pgvector's own default breadth, used when the server reports none.
+_EF_SEARCH_DEFAULT = 40
+
+# With a filter on top of an approximate index scan (forgotten memories, space,
+# date), the scan has to go on until enough rows pass the filter. pgvector
+# 0.8 added this; older versions do not have the setting. `strict_order` keeps
+# results in exact distance order, as before.
+_ITERATIVE_SCAN_SETTING = "hnsw.iterative_scan"
+_ITERATIVE_SCAN_MODE = "strict_order"
+# What a server answers for a setting it does not know or does not accept.
+# Anything else (a lost connection, a cancelled statement) is a real failure.
+_UNKNOWN_SETTING_ERRORS = (
+    psycopg.errors.UndefinedObject,
+    psycopg.errors.InvalidName,
+    psycopg.errors.InvalidParameterValue,
+)
+
+# Keyword hits that are guaranteed a place in the results, however the meaning
+# search ranks their memories. At most half of the places (rounded up), so a
+# short page is never taken over.
+_KEYWORD_RESERVED_PLACES = 3
+
+# When no memory holds every word, the search is repeated on any of the words.
+# A word found in at most this many memories is a distinctive one (a code, a
+# name); a word found in more is common and only breaks ties. Counting stops
+# at the cap, so a common word costs no more than a rare one.
+_FALLBACK_MAX_WORDS = 8
+_RARE_WORD_MAX_MEMORIES = 25
+_WORD_COUNT_CAP = 100
+_COMMON_WORD_WEIGHT = 0.001
+
 
 @dataclass
 class SearchResult:
@@ -314,6 +347,71 @@ def _build_where_clause(
     return where_clauses, params
 
 
+async def _fetch_vector_rows(
+    sql: str, params: tuple, vec_limit: int, ef_search: int | None
+) -> list[dict]:
+    """Run the vector query with its index settings applied on the same connection.
+
+    `set_config(..., true)` scopes each value to this transaction, so nothing
+    leaks into the next query that borrows the connection. Values are bound
+    parameters, never part of the SQL text.
+
+    Without a caller value, `ef_search` is raised to the number of rows asked
+    for, never lowered below what the server already uses. Iterative scan is
+    switched on in its own savepoint: a server whose pgvector does not know the
+    setting refuses it, and the search then goes on without it.
+    """
+    pool = await get_pool()
+    async with pool.connection() as conn:
+        if ef_search is not None:
+            # The caller's value is kept as given, clamped to the allowed range.
+            clamped = max(_EF_SEARCH_MIN, min(int(ef_search), _EF_SEARCH_MAX))
+            await conn.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(clamped),))
+        else:
+            wanted = min(max(vec_limit, _EF_SEARCH_MIN), _EF_SEARCH_MAX)
+            await conn.execute(
+                "SELECT set_config('hnsw.ef_search', greatest("
+                "coalesce(nullif(current_setting('hnsw.ef_search', true), '')::int, %s::int), "
+                "%s::int)::text, true)",
+                (_EF_SEARCH_DEFAULT, wanted),
+            )
+        try:
+            async with conn.transaction():
+                await conn.execute(
+                    "SELECT set_config(%s, %s, true)",
+                    (_ITERATIVE_SCAN_SETTING, _ITERATIVE_SCAN_MODE),
+                )
+        except _UNKNOWN_SETTING_ERRORS:
+            logger.info("pgvector has no %s; searching without it", _ITERATIVE_SCAN_SETTING)
+        cur = await conn.execute(sql, params)
+        return await cur.fetchall()  # type: ignore[return-value]
+
+
+def _reserve_keyword_places(
+    scored: list[tuple[float, str, dict]], fts_rows: list[dict], limit: int
+) -> list[tuple[float, str, dict]]:
+    """Make sure the best exact keyword hits are among the first `limit` results.
+
+    Merging by rank leaves a keyword-only hit below any memory the meaning search
+    ranks in its top 60 or so, so a memory holding the exact code can be cut off.
+    The top keyword hits that match every distinctive word of the query get up to
+    `_KEYWORD_RESERVED_PLACES` places (at most half of the page). They take the
+    places of the lowest-scoring other results; everything else keeps its order.
+    """
+    places = min(_KEYWORD_RESERVED_PLACES, (limit + 1) // 2)
+    wanted = [str(r["chunk_id"]) for r in fts_rows if r.get("reserve")][:places]
+    top = scored[:limit]
+    shown = {cid for _, cid, _ in top}
+    missing = [cid for cid in wanted if cid not in shown]
+    if not missing:
+        return scored
+    by_id = {item[1]: item for item in scored}
+    protected = set(wanted)
+    kept = [item for item in top if item[1] in protected] + [by_id[cid] for cid in missing]
+    others = [item for item in top if item[1] not in protected][: limit - len(kept)]
+    return sorted(kept + others, key=lambda x: x[0], reverse=True)
+
+
 async def hybrid_search(
     query_text: str,
     space_ids: list[int] | None = None,
@@ -326,11 +424,12 @@ async def hybrid_search(
     """
     Hybrid search: vector (HNSW) + full-text (tsvector GIN) + RRF merging.
 
-    `ef_search` raises HNSW's search breadth for this query only, trading
+    `ef_search` sets HNSW's search breadth for this query only, trading
     latency for recall on a corpus where the default misses relevant matches.
-    None leaves the server default (40) alone; out-of-range values are clamped
-    rather than rejected, since this is a tuning hint and not a correctness
-    input.
+    A caller's value is used as given; out-of-range values are clamped rather
+    than rejected, since this is a tuning hint and not a correctness input.
+    None raises the breadth to `limit * 3`, the number of rows the vector part
+    asks for, and never below what the server already uses.
 
     Returns: (results, query_variations, elapsed_ms)
     """
@@ -401,13 +500,7 @@ async def hybrid_search(
         FROM ({vec_sql}) AS deduped
     """  # nosec B608
 
-    if ef_search is None:
-        vec_rows = await fetch_all(vec_sql, tuple(vec_params))
-    else:
-        clamped = max(_EF_SEARCH_MIN, min(int(ef_search), _EF_SEARCH_MAX))
-        vec_rows = await fetch_all_with_setting(
-            "hnsw.ef_search", str(clamped), vec_sql, tuple(vec_params)
-        )
+    vec_rows = await _fetch_vector_rows(vec_sql, tuple(vec_params), vec_limit, ef_search)
 
     # --- Arm 2: Full-text search ---
 
@@ -460,6 +553,7 @@ async def hybrid_search(
         scored.append((rrf * boost, cid, info))
 
     scored.sort(key=lambda x: x[0], reverse=True)
+    scored = _reserve_keyword_places(scored, fts_rows, limit)
 
     # --- Build results ---
 
@@ -503,38 +597,151 @@ async def _keyword_search(
     base_params: list[Any],
     limit: int,
 ) -> list[dict]:
-    """Keyword arm of hybrid search: full-text match over `chunks.content_tsv`."""
-    fts_rows: list[dict] = []
+    """Keyword arm of hybrid search: full-text match over `chunks.content_tsv`.
+
+    Memories that hold every word come first. When there are none, the search is
+    repeated on any of the words (see `_any_word_search`), so a question with one
+    word that no memory has still finds the memory with the code in it.
+
+    Each row carries `reserve`: whether it may take one of the places kept for
+    exact hits (see `_reserve_keyword_places`).
+    """
     tsquery = _build_tsquery(query_text)
-    if tsquery:
-        fts_where = list(base_where)
-        fts_where.append("c.content_tsv @@ plainto_tsquery('english', %s)")
-        fts_where_sql = " AND ".join(fts_where)
+    if not tsquery:
+        return []
+    fts_where = list(base_where)
+    fts_where.append("c.content_tsv @@ plainto_tsquery('english', %s)")
+    fts_where_sql = " AND ".join(fts_where)
 
-        fts_params: list[Any] = [tsquery, tsquery]
-        fts_params.extend(base_params)
-        fts_params.append(tsquery)
-        fts_params.append(limit)
+    fts_params: list[Any] = [tsquery, tsquery]
+    fts_params.extend(base_params)
+    fts_params.append(tsquery)
+    fts_params.append(limit)
 
-        # nosec B608 — `fts_where_sql` extends `_build_where_clause` output
-        # with one literal template ("c.content_tsv @@ plainto_tsquery(...)") plus
-        # %s placeholders. User values are bound via parameters.
-        fts_sql = f"""
-            SELECT c.id AS chunk_id, c.content, c.speaker,
-                   c.source, c.created_at,
-                   ms.name AS space,
-                   c.metadata, c.importance,
-                   ts_rank(c.content_tsv, plainto_tsquery('english', %s)) AS fts_rank,
-                   ROW_NUMBER() OVER (
-                       ORDER BY ts_rank(c.content_tsv, plainto_tsquery('english', %s)) DESC
-                   ) AS rank
-            FROM chunks c
-            JOIN memory_spaces ms ON ms.id = c.space_id
-            WHERE {fts_where_sql}
-            LIMIT %s
-        """  # nosec B608
-        fts_rows = await fetch_all(fts_sql, tuple(fts_params))
-    return fts_rows
+    # nosec B608 — `fts_where_sql` extends `_build_where_clause` output
+    # with one literal template ("c.content_tsv @@ plainto_tsquery(...)") plus
+    # %s placeholders. User values are bound via parameters.
+    fts_sql = f"""
+        SELECT c.id AS chunk_id, c.content, c.speaker,
+               c.source, c.created_at,
+               ms.name AS space,
+               c.metadata, c.importance,
+               ts_rank(c.content_tsv, plainto_tsquery('english', %s)) AS fts_rank,
+               ROW_NUMBER() OVER (
+                   ORDER BY ts_rank(c.content_tsv, plainto_tsquery('english', %s)) DESC
+               ) AS rank
+        FROM chunks c
+        JOIN memory_spaces ms ON ms.id = c.space_id
+        WHERE {fts_where_sql}
+        ORDER BY rank
+        LIMIT %s
+    """  # nosec B608
+    fts_rows = await fetch_all(fts_sql, tuple(fts_params))
+    if fts_rows:
+        for row in fts_rows:
+            row["reserve"] = True
+        return fts_rows
+    return await _any_word_search(query_text, base_where, base_params, limit)
+
+
+async def _any_word_search(
+    query_text: str,
+    base_where: list[str],
+    base_params: list[Any],
+    limit: int,
+) -> list[dict]:
+    """Second keyword search: memories that hold any of the query's words.
+
+    Numbers and codes stay in (a plain number, `INV-10432`, `KX-7`), cut the same
+    way as the index cuts them. Every word becomes its own `plainto_tsquery`
+    parameter, so no query text is ever read as search syntax.
+
+    Ranking has to let a rare word beat common ones: a code that is in one memory
+    must not lose to the hundreds that share a word like "invoice". Each word is
+    counted (up to a cap) in the memories the filters allow. Words found nowhere
+    are dropped. Memories are ordered by how many distinctive words they hold,
+    rarer first, then by the common words. A memory may take an exact-hit place
+    when it holds every distinctive word, or, if the query has distinctive words
+    with a digit, when it holds at least one of those.
+    """
+    words = _fallback_terms(query_text)
+    if not words:
+        return []
+    where_sql = " AND ".join(base_where) if base_where else "TRUE"
+
+    # nosec B608 — `where_sql` comes from `_build_where_clause`; words are bound.
+    count_sql = f"""
+        SELECT t.ord,
+               (SELECT count(*) FROM (
+                    SELECT 1 FROM chunks c
+                    WHERE {where_sql}
+                      AND c.content_tsv @@ plainto_tsquery('english', t.word)
+                    LIMIT %s
+                ) AS hits) AS memories
+        FROM unnest(%s::text[]) WITH ORDINALITY AS t(word, ord)
+    """  # nosec B608
+    counts = await fetch_all(count_sql, (*base_params, _WORD_COUNT_CAP, words))
+    found = {row["ord"] - 1: row["memories"] for row in counts if row["memories"] > 0}
+    if not found:
+        return []
+
+    used = [(words[i], found[i]) for i in sorted(found)]
+    rare = [(w, n) for w, n in used if n <= _RARE_WORD_MAX_MEMORIES]
+    match = "(c.content_tsv @@ plainto_tsquery('english', %s))"
+    rare_sql = " + ".join(f"{match}::int" for _ in rare) or "0"
+    # Distinctive words with a digit are codes and numbers. When the query has
+    # some, a hit that holds any one of them may take a reserved place; two codes
+    # in one question are usually in two different memories.
+    coded = [(w, n) for w, n in rare if any(ch.isdigit() for ch in w)]
+    coded_sql = " + ".join(f"{match}::int" for _ in coded) or "0"
+    score_sql = " + ".join(f"{match}::int * %s::float8" for _ in used)
+    any_sql = " || ".join("plainto_tsquery('english', %s)" for _ in used)
+    # With a distinctive word in the query, only memories that hold one are
+    # candidates: those that hold nothing but common words would rank below
+    # them anyway, and finding them costs a scan over most of the space.
+    candidates = rare or used
+    or_sql = " OR ".join(match for _ in candidates)
+
+    params: list[Any] = [w for w, _ in rare]
+    params.extend(w for w, _ in coded)
+    for word, memories in used:
+        params.extend(
+            [
+                word,
+                1.0 + 1.0 / memories
+                if memories <= _RARE_WORD_MAX_MEMORIES
+                else _COMMON_WORD_WEIGHT,
+            ]
+        )
+    params.extend(w for w, _ in used)
+    params.extend(base_params)
+    params.extend(w for w, _ in candidates)
+    params.append(limit)
+
+    # nosec B608 — every fragment is a closed literal template repeated once per
+    # word; words and weights are bound parameters.
+    sql = f"""
+        SELECT c.id AS chunk_id, c.content, c.speaker,
+               c.source, c.created_at,
+               ms.name AS space,
+               c.metadata, c.importance,
+               ({rare_sql}) AS rare_matched,
+               ({coded_sql}) AS coded_matched,
+               ROW_NUMBER() OVER (
+                   ORDER BY ({score_sql}) DESC, ts_rank(c.content_tsv, {any_sql}) DESC
+               ) AS rank
+        FROM chunks c
+        JOIN memory_spaces ms ON ms.id = c.space_id
+        WHERE {where_sql} AND ({or_sql})
+        ORDER BY rank
+        LIMIT %s
+    """  # nosec B608
+    rows = await fetch_all(sql, tuple(params))
+    for row in rows:
+        every_rare = row.pop("rare_matched") == len(rare)
+        any_coded = row.pop("coded_matched") >= 1
+        row["reserve"] = bool(rare) and (any_coded if coded else every_rare)
+    return rows
 
 
 def clean_query_text(text: str) -> str:
@@ -550,16 +757,13 @@ def clean_query_text(text: str) -> str:
     return "".join(" " if unicodedata.category(ch) == "Cs" else ch for ch in text)
 
 
-def _build_tsquery(query_text: str) -> str | None:
-    """Return the words to search for, or None when no usable word is left.
+def _query_words(query_text: str) -> list[str]:
+    """The words of a query worth searching for, in order.
 
     The query is split on whitespace only, so an email address, URL, file path
     or version number stays in one piece, the way the index stores it. Words in
     `_STOP_WORDS` are dropped (ignoring punctuation around them), and so are
-    pieces with no letter or digit. The result is plain text for
-    `plainto_tsquery`, which parses it with the same rules as the index and
-    ANDs the terms. It is never passed to `to_tsquery`, so characters such as
-    `&`, `|`, `!` and `:*` cannot act as operators or cause a syntax error.
+    pieces with no letter or digit. Numbers and codes are kept.
     """
     # Control characters (including NUL, which Postgres rejects) and lone
     # surrogates, which cannot be encoded, count as spaces.
@@ -572,9 +776,45 @@ def _build_tsquery(query_text: str) -> str | None:
         if core.lower() in _STOP_WORDS:
             continue
         terms.append(word)
+    return terms
+
+
+def _build_tsquery(query_text: str) -> str | None:
+    """Return the words to search for, or None when no usable word is left.
+
+    The result is plain text for `plainto_tsquery`, which parses it with the
+    same rules as the index and ANDs the terms. It is never passed to
+    `to_tsquery`, so characters such as `&`, `|`, `!` and `:*` cannot act as
+    operators or cause a syntax error.
+    """
+    terms = _query_words(query_text)
     if not terms:
         return None
     return " ".join(terms)
+
+
+def _fallback_terms(query_text: str) -> list[str]:
+    """Distinct words for the any-word search: same cut as `_build_tsquery`, at most 8.
+
+    Words that contain a digit (a number, `INV-10432`, `KX-7`) get a place first,
+    then the other words in order, so a code at the end of a long question is not
+    lost. The chosen words keep their order in the query.
+
+    Not `_extract_key_terms`: that one drops numbers and pieces under 3 letters
+    and splits a code like INV-10432 apart, which is what this search must not do.
+    """
+    seen: set[str] = set()
+    words: list[str] = []
+    for word in _query_words(query_text):
+        key = word.strip(string.punctuation).lower()
+        if key not in seen:
+            seen.add(key)
+            words.append(word)
+    with_digit = [i for i, w in enumerate(words) if any(ch.isdigit() for ch in w)]
+    digit_places = set(with_digit)
+    others = [i for i in range(len(words)) if i not in digit_places]
+    chosen = sorted((with_digit + others)[:_FALLBACK_MAX_WORDS])
+    return [words[i] for i in chosen]
 
 
 async def log_query(
