@@ -342,7 +342,19 @@ your data. Migrations define three group roles you can adopt to narrow that:
 | `memory_vault_migrator` | Schema changes, used only while migrations run |
 
 They are group roles with no login of their own, so nothing changes until you
-opt in. To adopt the split, create two login roles and grant each one group:
+opt in.
+
+**The split is for an install that has already started once**, with the single
+database user the compose file ships with. That first start creates the tables
+and the three group roles. On an empty database the roles do not exist yet and
+a login that only belongs to a group cannot create the tables, so do not set
+the split up before the first start.
+
+To adopt it, start Memory Vault once as shipped, then run the steps below once,
+as the bootstrap user (`memory_vault` in the compose file), for example with
+`docker compose exec db psql -U memory_vault -d memory_vault`.
+
+**1. Create two login roles and grant each one group:**
 
 ```sql
 CREATE ROLE memory_vault_app_login LOGIN PASSWORD 'change_me';
@@ -352,8 +364,46 @@ CREATE ROLE memory_vault_migrate LOGIN PASSWORD 'change_me_too';
 GRANT memory_vault_migrator TO memory_vault_migrate;
 ```
 
-Then point the application at the app role and give it the migrator credentials
-for migrations only:
+**2. Hand the existing tables to the migrator, once.** The first start made them
+as the bootstrap user, and only an owner can change a table, so without this
+step the first later migration that changes a table fails with "must be owner".
+The second part makes tables the migrator creates from now on readable and
+writable by the app role, and readable by the read-only role:
+
+```sql
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT format('ALTER TABLE %I.%I OWNER TO memory_vault_migrate', schemaname, tablename) AS cmd
+      FROM pg_tables WHERE schemaname = 'public'
+    UNION ALL
+    SELECT format('ALTER VIEW %I.%I OWNER TO memory_vault_migrate', schemaname, viewname)
+      FROM pg_views WHERE schemaname = 'public'
+    UNION ALL
+    SELECT format('ALTER FUNCTION %s OWNER TO memory_vault_migrate', p.oid::regprocedure)
+      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'public'
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE r.cmd;
+  END LOOP;
+END $$;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE memory_vault_migrate IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO memory_vault_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE memory_vault_migrate IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO memory_vault_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE memory_vault_migrate IN SCHEMA public
+    GRANT SELECT ON TABLES TO memory_vault_readonly;
+ALTER DEFAULT PRIVILEGES FOR ROLE memory_vault_migrate IN SCHEMA public
+    GRANT SELECT ON SEQUENCES TO memory_vault_readonly;
+```
+
+**3. Point the application at the app role** and give it the migrator
+credentials for migrations only. Change `DB_USER` and `DB_PASSWORD` in the
+shared block at the top of `docker-compose.yml` (the scheduler needs the same
+login), and uncomment the two migration lines in the `app` service:
 
 ```yaml
 DB_USER: memory_vault_app_login
@@ -362,12 +412,37 @@ DB_MIGRATION_USER: memory_vault_migrate
 DB_MIGRATION_PASSWORD: change_me_too
 ```
 
-With `DB_MIGRATION_USER` unset, migrations run as `DB_USER` — the single-role
-setup, unchanged.
+Then run `docker compose up -d` again. With `DB_MIGRATION_USER` unset,
+migrations run as `DB_USER` — the single-role setup, unchanged.
 
-One caveat: after adopting the split, run future migrations as the migrator
-role. Tables it creates carry default privileges for the app and read-only
-roles; tables created by some other role do not.
+Without step 2, the migrations that ship today still run, but the first one
+that changes a table will not, and a table created by a role other than the
+migrator does not carry the default privileges for the app and read-only roles
+(the privileges in the migration that defines the roles belong to the user that
+ran it, not to the migrator). Run all later migrations as the migrator.
+
+**The read-only role and backups.** The role reads every table, so it can read
+the token hashes (not the tokens), token names and prefixes, and the search
+history in `query_log`; treat a login that has it like the database itself.
+`pg_dump` also needs to read the sequences, which the migration does not grant.
+Run this once, as the bootstrap user, before you dump as the read-only role:
+
+```sql
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO memory_vault_readonly;
+```
+
+Then dump with that login (the password goes in `PGPASSWORD`, and `-h` makes
+the connection use it):
+
+```bash
+docker compose exec -T -e PGPASSWORD=<its password> db pg_dump -h 127.0.0.1 -U <your read-only login> -Fc memory_vault > memory_vault.dump
+```
+
+**After a restore on a new database,** the group roles do not exist, because
+the migration that creates them is already recorded as run, and a dump holds
+the grants but not the roles. Create them before restoring (`CREATE ROLE
+memory_vault_app NOLOGIN;`, and the same for `memory_vault_readonly` and
+`memory_vault_migrator`), then the logins above.
 
 ---
 
@@ -380,9 +455,9 @@ in space names, path traversal in upload filenames), and rate limiting.
 
 ```bash
 docker compose up -d
-TOKEN=$(memory-vault token create pentest)
+TOKEN=$(docker compose exec -T app memory-vault token create pentest | awk '$1 == "Token:" {print $2}')
 API_URL=http://localhost:8000 API_TOKEN="$TOKEN" bash scripts/security-pentest.sh
-memory-vault token revoke "${TOKEN:0:11}"
+docker compose exec -T app memory-vault token revoke "${TOKEN:0:11}"
 ```
 
 Static analysis and dependency health in CI:
