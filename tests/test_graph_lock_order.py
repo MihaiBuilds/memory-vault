@@ -14,6 +14,14 @@ FOR KEY SHARE before touching any entity. Those two modes conflict, and
 KEY SHARE does not conflict with KEY SHARE, so writers still don't wait for
 each other.
 
+The writer also checks, under a lock on the chunk row, that the memory is still
+in the space it was given. So a writer here always has its chunk in the space
+it writes to, and a delete of that space is refused for the memory as well. The
+tests that start a delete next to a writer therefore pin that the delete waits
+for the writer's space lock and ends with the right answer; the cycles that
+used to need a chunk living elsewhere are no longer reachable through the
+writer, and the cascade against a merge is still tested below.
+
 Every test here is driven by locks, never by sleeps. A helper session holds one
 row to stop a real code path part-way, the tests wait until Postgres reports
 the paths as blocked on a lock, and only then is the row released. Entities are
@@ -184,7 +192,7 @@ class TestANewMentionIsNotLost:
         a_id = await _space("lk-new-a")
         b_id = await _space("lk-new-b")
         entity_id = await _entity(a_id, "Widget")
-        chunk_id = await _chunk(b_id)
+        chunk_id = await _chunk(a_id)
 
         await scene.hold("SELECT id FROM chunks WHERE id = %s FOR UPDATE", (chunk_id,))
 
@@ -222,7 +230,7 @@ class TestWriterAndDeleteDoNotDeadlock:
         a_id = await _space("lk-c1-a")
         b_id = await _space("lk-c1-b")
         old = await _entity(a_id, "Alpha")
-        chunk_id = await _chunk(b_id)
+        chunk_id = await _chunk(a_id)
 
         await scene.hold("SELECT id FROM entities WHERE id = %s FOR UPDATE", (old,))
 
@@ -265,7 +273,7 @@ class TestWriterAndDeleteDoNotDeadlock:
         b_id = await _space("lk-c2-b")
         second = await _entity(a_id, "Beta")  # first in the table
         first = await _entity(a_id, "Alpha")
-        chunk_id = await _chunk(b_id)
+        chunk_id = await _chunk(a_id)
 
         await scene.hold("SELECT id FROM entities WHERE id = %s FOR UPDATE", (first,))
 
@@ -343,7 +351,7 @@ class TestWritersDoNotWaitForEachOther:
         """
         a_id = await _space("lk-ww-a")
         b_id = await _space("lk-ww-b")
-        chunk_id = await _chunk(b_id)
+        chunk_id = await _chunk(a_id)
 
         await scene.hold("SELECT id FROM memory_spaces WHERE id = %s FOR KEY SHARE", (a_id,))
         with caplog.at_level(logging.ERROR):
@@ -481,7 +489,7 @@ class TestTheWriterRunsAsTheApplicationRole:
 
         a_id = await _space("lk-role-a")
         b_id = await _space("lk-role-b")
-        chunk_id = await _chunk(b_id)
+        chunk_id = await _chunk(a_id)
 
         conninfo = psycopg.conninfo.make_conninfo(
             settings.database_url, user=role, password=password

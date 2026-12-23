@@ -498,14 +498,46 @@ class TestAMoveDuringExtraction:
         assert await _space_of(chunk_id) == "mb-a"
         assert await _mentions(chunk_id) == control
         assert await _mentions_in_space(chunk_id, b) == 0
+        await ensure_space("mb-ctl")
         assert await _relationships(chunk_id) == await _relationships(
-            await ingest_text(ADA + " ", space="mb-ctl")
+            await ingest_text(ADA, space="mb-ctl")
         )
 
 
 # ---------------------------------------------------------------------------
 # Lock order: the move's update of space_id conflicts with the writer's chunk lock
 # ---------------------------------------------------------------------------
+
+
+class TestWriterAndMergeDoNotDeadlock:
+    async def test_a_merge_locking_by_id_and_a_writer_naming_by_name_do_not_cycle(self, scene):
+        """
+        Merge locks its two entities in id order. Here the id order is the
+        opposite of the name order, so a writer that locked in name order would
+        hold the high id and wait for the low one while the merge held the low
+        id and waited for the high one.
+        """
+        from memory_vault.services.graph import merge_entities
+        from tests.test_graph_lock_order import HIGH, LOW
+
+        a_id = await ensure_space("wm-a")
+        chunk_id = await _chunk_in(a_id)
+        await _entity(a_id, "Alpha", HIGH)
+        await _entity(a_id, "Beta", LOW)
+
+        await scene.hold("SELECT id FROM entities WHERE id = %s FOR UPDATE", (HIGH,))
+        writer = scene.start(
+            write_graph_for_chunk(chunk_id, a_id, [_ent("Alpha"), _ent("Beta", 10)], [])
+        )
+        await _wait_until_blocked(scene, 1)
+        merger = scene.start(merge_entities(LOW, HIGH))
+        await _wait_until_blocked(scene, 2)
+        await scene.release()
+        outcome = await _run_all(writer, merger)
+
+        assert outcome[0] is None, f"writer: {outcome[0]!r}"
+        assert isinstance(outcome[1], dict), f"merge: {outcome[1]!r}"
+        assert await _mentions(chunk_id) == 2
 
 
 class TestTheWritersChunkLockConflictsWithAMove:
