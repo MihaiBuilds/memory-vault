@@ -227,14 +227,14 @@ class _Recorder:
     sees what the query sees, not what the code asked for.
     """
 
-    def __init__(self, monkeypatch, fail_on: str | None = None):
+    def __init__(self, monkeypatch, fail_on: str | None = None, error=psycopg.errors.InvalidName):
         self.runs: list[dict[str, str]] = []
         original = psycopg.AsyncConnection.execute
         recorder = self
 
         async def execute(conn, query, params=None, **kwargs):
             if isinstance(query, str) and params and params[0] == fail_on:
-                raise psycopg.errors.InvalidName(f'invalid configuration parameter "{fail_on}"')
+                raise error(f'invalid configuration parameter "{fail_on}"')
             if isinstance(query, str) and "<=>" in query and "ts_rank" not in query:
                 seen = {}
                 for name in ("hnsw.ef_search", "hnsw.iterative_scan"):
@@ -304,3 +304,29 @@ class TestVectorSettings:
         assert len(results) == 1
         assert rec.used("hnsw.iterative_scan") == ["off"]
         assert rec.used("hnsw.ef_search") == ["40"]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            psycopg.errors.UndefinedObject,
+            psycopg.errors.InvalidName,
+            psycopg.errors.InvalidParameterValue,
+        ],
+    )
+    async def test_every_error_a_server_gives_for_an_unknown_setting_is_tolerated(
+        self, monkeypatch, error
+    ):
+        await self._some()
+        _Recorder(monkeypatch, fail_on="hnsw.iterative_scan", error=error)
+        results, _, _ = await hybrid_search("hybrid search", limit=10, enrich=False)
+        assert len(results) == 1
+
+    @pytest.mark.parametrize(
+        "error",
+        [psycopg.errors.QueryCanceled, psycopg.OperationalError, psycopg.errors.AdminShutdown],
+    )
+    async def test_other_errors_are_not_hidden_as_a_missing_setting(self, monkeypatch, error):
+        await self._some()
+        _Recorder(monkeypatch, fail_on="hnsw.iterative_scan", error=error)
+        with pytest.raises(psycopg.Error):
+            await hybrid_search("hybrid search", limit=10, enrich=False)

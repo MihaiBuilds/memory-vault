@@ -184,6 +184,13 @@ _EF_SEARCH_DEFAULT = 40
 # results in exact distance order, as before.
 _ITERATIVE_SCAN_SETTING = "hnsw.iterative_scan"
 _ITERATIVE_SCAN_MODE = "strict_order"
+# What a server answers for a setting it does not know or does not accept.
+# Anything else (a lost connection, a cancelled statement) is a real failure.
+_UNKNOWN_SETTING_ERRORS = (
+    psycopg.errors.UndefinedObject,
+    psycopg.errors.InvalidName,
+    psycopg.errors.InvalidParameterValue,
+)
 
 # Keyword hits that are guaranteed a place in the results, however the meaning
 # search ranks their memories. At most half of the places (rounded up), so a
@@ -374,7 +381,7 @@ async def _fetch_vector_rows(
                     "SELECT set_config(%s, %s, true)",
                     (_ITERATIVE_SCAN_SETTING, _ITERATIVE_SCAN_MODE),
                 )
-        except psycopg.Error:
+        except _UNKNOWN_SETTING_ERRORS:
             logger.info("pgvector has no %s; searching without it", _ITERATIVE_SCAN_SETTING)
         cur = await conn.execute(sql, params)
         return await cur.fetchall()  # type: ignore[return-value]
