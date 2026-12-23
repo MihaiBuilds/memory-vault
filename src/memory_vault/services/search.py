@@ -811,7 +811,8 @@ def _fallback_terms(query_text: str) -> list[str]:
             seen.add(key)
             words.append(word)
     with_digit = [i for i, w in enumerate(words) if any(ch.isdigit() for ch in w)]
-    others = [i for i in range(len(words)) if i not in set(with_digit)]
+    digit_places = set(with_digit)
+    others = [i for i in range(len(words)) if i not in digit_places]
     chosen = sorted((with_digit + others)[:_FALLBACK_MAX_WORDS])
     return [words[i] for i in chosen]
 

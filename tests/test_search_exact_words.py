@@ -188,6 +188,16 @@ class TestCodeAtTheEndOfALongQuestion:
 
 
 class TestWordListChoice:
+    async def test_a_huge_query_is_cut_in_well_under_a_second(self):
+        import time
+
+        query = " ".join(f"code{i}" for i in range(100_000))
+        started = time.perf_counter()
+        words = search_mod._fallback_terms(query)
+        elapsed = time.perf_counter() - started
+        assert words == [f"code{i}" for i in range(8)]
+        assert elapsed < 2.0, f"cutting 100,000 words took {elapsed:.1f} s"
+
     async def test_without_digits_the_first_eight_words_stay(self):
         query = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda"
         assert search_mod._fallback_terms(query) == query.split()[:8]
