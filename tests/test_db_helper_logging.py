@@ -134,7 +134,11 @@ class TestScheduledPurge:
         for record in caplog.records:
             assert record.exc_info is None, record.getMessage()
         # The scheduler's own lines carry its redacted error text by design. The
-        # helper's line must not.
-        helper_lines = _records(caplog)
-        assert helper_lines
-        assert all(SAMPLE not in r.getMessage() for r in helper_lines)
+        # purge runs one transaction of its own rather than the helper's
+        # single statements, and neither it nor the helper may log the text.
+        quiet = [
+            r
+            for r in caplog.records
+            if r.name in ("memory_vault.models.db", "memory_vault.services.maintenance")
+        ]
+        assert all(SAMPLE not in r.getMessage() for r in quiet)

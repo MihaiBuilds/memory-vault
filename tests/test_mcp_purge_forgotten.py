@@ -269,7 +269,8 @@ class TestSameAgeRuleAsThePurge:
 
     async def test_both_use_one_shared_condition(self):
         # One condition, so the count cannot drift from what a purge deletes.
-        assert maintenance.FORGOTTEN_AT_LEAST_DAYS_OLD in maintenance.PURGE_SQL
+        assert maintenance.FORGOTTEN_AT_LEAST_DAYS_OLD in maintenance._LOCK_PURGEABLE_SQL
+        assert maintenance.FORGOTTEN_AT_LEAST_DAYS_OLD in maintenance._SPACES_WITH_PURGEABLE_SQL
         assert maintenance.FORGOTTEN_AT_LEAST_DAYS_OLD in maintenance.COUNT_MATCHING_SQL
 
 
