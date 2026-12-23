@@ -97,9 +97,8 @@ async def _backoff(attempt: int) -> None:
 async def _purge_once(older_than_days: int) -> dict[str, int]:
     """One try of the purge, in one transaction.
 
-    Deletes the memories and then the entities that no memory uses any more:
-    the names taken from a purged memory's text, which a purge that kept them
-    would leave behind. Entities in a space that lost no memory are left alone.
+    Deletes the memories and then the entities that no memory uses any more.
+    Entities in a space that lost no memory are left alone.
 
     Locks, in the order written down in `extraction.graph_writer` (space, then
     memory, then entities by id), so that it does not deadlock with a graph

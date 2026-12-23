@@ -14,9 +14,9 @@ from memory_vault.services.embedding import MODEL_NAME
 
 router = APIRouter(prefix="/api", tags=["health"])
 
-# How long a database check is reused. The route is open to anyone who can
-# reach the port, so every call must not cost a database connection. Short
-# enough that a database that stops shows as degraded within this time.
+# How long a database check is reused. The route needs no token, so its
+# database check is reused for a few seconds. A database that stops shows as
+# degraded within this time.
 HEALTH_CACHE_SECONDS = 5.0
 
 _cached: dict | None = None

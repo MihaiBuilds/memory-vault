@@ -116,7 +116,7 @@ async def look_up_token(presented: str) -> TokenLookup:
 
     The query names the one hash it wants, so it reads one row through the
     index on `token_hash` however many tokens exist. It runs for every request
-    that carries a token, before the body is read, so its cost per call matters.
+    that carries a token, before the body is read.
     Nothing is remembered between calls: a token revoked a moment ago is refused
     on the very next request.
     """
