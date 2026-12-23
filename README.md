@@ -293,7 +293,7 @@ If you're running Memory Vault via Docker, use `DB_HOST: "127.0.0.1"`. The bundl
 **The `memory-vault-mcp` image.** Run the image on the compose project's network and point it at the database service by name. Replace `memory-vault` in `memory-vault_default` with your compose project name (by default, the folder's name; `docker compose ls` shows it):
 
 ```bash
-docker run --rm -i --network memory-vault_default -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME=memory_vault -e DB_USER=memory_vault -e DB_PASSWORD=memory_vault ghcr.io/mihaibuilds/memory-vault-mcp:1.8.0
+docker run --rm -i --network memory-vault_default -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME=memory_vault -e DB_USER=memory_vault -e DB_PASSWORD=memory_vault ghcr.io/mihaibuilds/memory-vault-mcp:1.8.1
 ```
 
 As an MCP client setting, the same command is `"command": "docker"` with those words after `docker` as `"args"`. This form does not use the published port, so it does not depend on how your Docker handles `host.docker.internal`. The registry listing mentions that name for a database on the host. It reaches the loopback port above on Docker Desktop (checked on macOS); on Linux it does not reach the database, with or without `--add-host=host.docker.internal:host-gateway`: without it the name does not resolve, and with it the name points at an address the published port does not listen on, so the connection is refused. Use the compose-network form there.

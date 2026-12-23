@@ -35,7 +35,7 @@ services:
       retries: 10
 
   app:
-    image: ghcr.io/mihaibuilds/memory-vault:1.8.0
+    image: ghcr.io/mihaibuilds/memory-vault:1.8.1
     depends_on:
       db:
         condition: service_healthy
@@ -79,7 +79,7 @@ services:
   # It runs the same image as `app` but only the scheduler: no API, no
   # migrations, no published port, no migration credential.
   scheduler:
-    image: ghcr.io/mihaibuilds/memory-vault:1.8.0
+    image: ghcr.io/mihaibuilds/memory-vault:1.8.1
     profiles: ["scheduler"]
     entrypoint: ["memory-vault", "scheduler"]
     depends_on:
