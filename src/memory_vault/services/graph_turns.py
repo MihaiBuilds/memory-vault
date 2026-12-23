@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from asyncio import Lock, Semaphore
 from contextlib import asynccontextmanager
 
 from memory_vault.models.db import get_pool
@@ -45,13 +44,13 @@ class _Space:
     __slots__ = ("lock", "users")
 
     def __init__(self) -> None:
-        self.lock = Lock()
+        self.lock = asyncio.Lock()
         self.users = 0  # holders and waiters
 
 
 class _Turns:
     def __init__(self, slots: int) -> None:
-        self.slots = Semaphore(slots)
+        self.slots = asyncio.Semaphore(slots)
         self.spaces: dict[int, _Space] = {}
 
 
