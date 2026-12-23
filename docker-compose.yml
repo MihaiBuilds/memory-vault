@@ -16,6 +16,15 @@ services:
       - postgres
       - -c
       - maintenance_work_mem=1GB
+    # Postgres builds a big vector index in parallel, in shared memory the size
+    # of maintenance_work_mem. Docker gives a container 64 MB unless told
+    # otherwise, and with that a restore or REINDEX of a few thousand memories
+    # drops the index and only logs it. Keep shm_size above
+    # maintenance_work_mem: raise both together (README, "Performance Tuning").
+    shm_size: 1536m
+    # Starts again after a reboot or a Docker restart, until you run
+    # `docker compose stop` or `down`. To turn it off: README, "Starting at boot".
+    restart: unless-stopped
     environment:
       POSTGRES_DB: memory_vault
       POSTGRES_USER: memory_vault
@@ -58,6 +67,11 @@ services:
       API_CORS_ORIGINS: "*"
       API_RATE_LIMIT_PER_MIN: "120"
       LOG_LEVEL: "INFO"
+    # Restart policy as on `db`. After a reboot Docker starts both containers
+    # at once and ignores depends_on, so `app` can find the database not ready:
+    # it then exits, and the restart policy starts it again until the database
+    # answers.
+    restart: unless-stopped
     # The image runs as a non-root user (uid 10001) and needs nothing in its
     # own filesystem at runtime: the embedding model is baked in at build time,
     # logs go to the volume below, and streamed uploads go to the tmpfs. That
