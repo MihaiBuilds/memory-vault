@@ -259,7 +259,7 @@ class TestThePurgeRemovesNamesNothingUsesAnyMore:
         three = await _a_memory_that_names(space, "Carol here", "Carol Diaz")
         await _forget(three, 40)
 
-        import memory_vault.models.db as db
+        from memory_vault.models import db
 
         # The command opens and closes the pool itself; the suite's pool stays.
         async def keep(*_a, **_k):
