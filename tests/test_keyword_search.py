@@ -74,10 +74,18 @@ class TestExactTokens:
 
 class TestQueryBehaviour:
     @pytest.mark.asyncio
-    async def test_all_words_still_required(self):
+    async def test_all_words_come_first(self):
         target = await _add_chunk("Notes on tuning vector search in PostgreSQL.")
+        await _add_chunk("Only vector is mentioned here.")
         assert await _keyword_ids("vector search") == {target}
-        assert await _keyword_ids("vector banana") == set()
+
+    @pytest.mark.asyncio
+    async def test_a_word_no_memory_has_does_not_empty_the_keyword_arm(self):
+        # No memory holds "banana", so the all-words search finds nothing and
+        # the search is repeated on the words that do occur.
+        target = await _add_chunk("Notes on tuning vector search in PostgreSQL.")
+        assert await _keyword_ids("vector banana") == {target}
+        assert await _keyword_ids("banana") == set()
 
     @pytest.mark.asyncio
     async def test_stop_words_outside_postgres_list_do_not_block_a_match(self):
