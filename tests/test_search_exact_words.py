@@ -141,6 +141,68 @@ class TestQuestionWithACode:
         assert target in [r.chunk_id for r in results]
 
 
+LONG_QUESTIONS = [
+    ("plain number", "48213"),
+    ("code with a dash", "INV-10432"),
+    ("short code", "KX-7"),
+]
+
+
+def _long_question(code: str) -> str:
+    return (
+        "Can you check our notes and find out whether the supplier in Hamburg "
+        f"already paid the late delivery fee for invoice {code}?"
+    )
+
+
+@pytest.mark.parametrize(("_name", "code"), LONG_QUESTIONS)
+class TestCodeAtTheEndOfALongQuestion:
+    async def test_the_question_is_long(self, _name, code):
+        assert len(_long_question(code).split()) >= 20
+
+    async def test_the_code_is_in_the_word_list(self, _name, code):
+        words = search_mod._fallback_terms(_long_question(code))
+        assert any(w.strip("?") == code for w in words)
+        assert len(words) <= 8
+
+    async def _setup(self, code: str) -> str:
+        # The target holds the code and none of the other words; 120 memories
+        # share the other words.
+        question = _long_question(code)
+        return await _crowd_and_target(
+            question,
+            f"Settled {code} yesterday after the audit.",
+            lambda i: f"note {i}: supplier paid late delivery fee, check invoice notes",
+        )
+
+    async def test_keyword_part_finds_the_memory(self, _name, code):
+        target = await self._setup(code)
+        where, params = _build_where_clause(None, None)
+        rows = await _keyword_search(_long_question(code), where, params, 30)
+        assert target in {str(r["chunk_id"]) for r in rows}
+
+    async def test_memory_reaches_the_top_ten(self, _name, code):
+        target = await self._setup(code)
+        results, _, _ = await hybrid_search(_long_question(code), limit=10)
+        assert target in [r.chunk_id for r in results]
+
+
+class TestWordListChoice:
+    async def test_without_digits_the_first_eight_words_stay(self):
+        query = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda"
+        assert search_mod._fallback_terms(query) == query.split()[:8]
+
+    async def test_words_with_a_digit_come_first_and_the_rest_fill_up(self):
+        query = "one two three four five six seven eight nine ten INV-10432"
+        words = search_mod._fallback_terms(query)
+        assert words == ["one", "two", "three", "four", "five", "six", "seven", "INV-10432"]
+
+    async def test_at_most_eight_words_even_when_more_contain_a_digit(self):
+        query = "a1 b2 c3 d4 e5 f6 g7 h8 i9 j10 plain words"
+        words = search_mod._fallback_terms(query)
+        assert words == ["a1", "b2", "c3", "d4", "e5", "f6", "g7", "h8"]
+
+
 class TestKeyTermsAreSafeAndKeepNumbers:
     async def test_numbers_and_codes_survive_term_extraction(self):
         assert search_mod._fallback_terms("invoice INV-10432") == ["invoice", "INV-10432"]

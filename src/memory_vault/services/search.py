@@ -786,6 +786,10 @@ def _build_tsquery(query_text: str) -> str | None:
 def _fallback_terms(query_text: str) -> list[str]:
     """Distinct words for the any-word search: same cut as `_build_tsquery`, at most 8.
 
+    Words that contain a digit (a number, `INV-10432`, `KX-7`) get a place first,
+    then the other words in order, so a code at the end of a long question is not
+    lost. The chosen words keep their order in the query.
+
     Not `_extract_key_terms`: that one drops numbers and pieces under 3 letters
     and splits a code like INV-10432 apart, which is what this search must not do.
     """
@@ -796,7 +800,10 @@ def _fallback_terms(query_text: str) -> list[str]:
         if key not in seen:
             seen.add(key)
             words.append(word)
-    return words[:_FALLBACK_MAX_WORDS]
+    with_digit = [i for i, w in enumerate(words) if any(ch.isdigit() for ch in w)]
+    others = [i for i in range(len(words)) if i not in set(with_digit)]
+    chosen = sorted((with_digit + others)[:_FALLBACK_MAX_WORDS])
+    return [words[i] for i in chosen]
 
 
 async def log_query(
