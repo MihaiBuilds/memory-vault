@@ -67,14 +67,15 @@ services:
       API_CORS_ORIGINS: "*"
       API_RATE_LIMIT_PER_MIN: "120"
       LOG_LEVEL: "INFO"
+    # Restart policy as on `db`. After a reboot Docker starts both containers
+    # at once and ignores depends_on, so `app` can find the database not ready:
+    # it then exits, and the restart policy starts it again until the database
+    # answers.
+    restart: unless-stopped
     # The image runs as a non-root user (uid 10001) and needs nothing in its
     # own filesystem at runtime: the embedding model is baked in at build time,
     # logs go to the volume below, and streamed uploads go to the tmpfs. That
     # makes a read-only root filesystem practical rather than aspirational.
-    # Same policy as `db`. After a reboot Docker starts both containers at
-    # once and ignores depends_on, so `app` may find the database not ready
-    # yet: it then exits and Docker starts it again until the database answers.
-    restart: unless-stopped
     read_only: true
     cap_drop:
       - ALL
