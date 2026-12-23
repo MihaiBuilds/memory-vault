@@ -99,15 +99,25 @@ class SpaceNotFound(LookupError):
 
 
 class SpaceNotEmpty(ValueError):
-    """A space that still holds memories or graph entities."""
+    """A space that still holds memories or graph entities that are in use."""
 
 
 class SpaceReserved(ValueError):
     """A space that may not be deleted regardless of its contents."""
 
 
+# An entity is in use when a mention or a relationship still points at it, from
+# any chunk in any space, forgotten or not. The raw tables are read on purpose:
+# the live_* views hide forgotten memories, which must still count.
+_ENTITIES_IN_USE_SQL = """SELECT COUNT(*) AS n FROM entities e
+    WHERE e.space_id = %s
+      AND (EXISTS (SELECT 1 FROM entity_mentions m WHERE m.entity_id = e.id)
+           OR EXISTS (SELECT 1 FROM relationships r
+                      WHERE r.source_entity_id = e.id OR r.target_entity_id = e.id))"""
+
+
 async def delete_space(name: str) -> None:
-    """Delete an empty, non-reserved space.
+    """Delete a non-reserved space that holds nothing in use.
 
     Refuses rather than cascades. The two foreign keys pointing at a space
     behave differently, and neither is a safe thing to trigger by accident:
@@ -116,18 +126,35 @@ async def delete_space(name: str) -> None:
       outright. Without a check first that surfaces as a 500 on a raw
       IntegrityError rather than as an answer.
     - `entities.space_id` is ON DELETE CASCADE, and entities cascade further
-      into `entity_mentions` and `relationships`. That one does not fail — it
-      silently destroys the space's whole subgraph.
+      into `entity_mentions` and `relationships`. That one does not fail: it
+      silently destroys whatever graph rows still point at the space's
+      entities.
 
-    So emptiness is checked against both tables. A space holding only entities
-    has no memories in it but is very much not empty, and deleting it would
-    take the graph with it.
+    So the check covers both. A space is refused while it holds any chunk, or
+    any entity that is in use: one that a mention or a relationship still
+    points at, wherever that mention's chunk lives. Entities that nothing
+    refers to any more are not counted and go with the space. Moving a memory
+    to another space, or purging it, deletes its mentions but leaves its
+    entities behind, and those leftovers are invisible and cannot be removed
+    any other way.
 
     Chunks are counted unfiltered, unlike the `chunk_count` in the space list,
     which counts only live ones. A space whose memories have all been forgotten
     displays as empty while its rows are still present, and those rows still
     trip the foreign key. Counting what the UI shows would let this pass its
-    own check and then fail in the database.
+    own check and then fail in the database. For the same reason the mentions
+    of forgotten memories count as use.
+
+    Lock order, shared with every path that writes graph rows (written down in
+    `extraction.graph_writer`): the space row first, then entity rows. This
+    delete takes the space row FOR UPDATE; a graph write takes it FOR KEY
+    SHARE before touching any entity. The two conflict, so a write that is
+    under way finishes before the count runs and the count sees its mentions,
+    and a write that starts later waits for this delete and then finds no
+    space. Without that, a write that updates an existing entity touches no
+    space row, could commit its mention after the count, and the cascade would
+    delete the mention. The cascade also locks the entity rows it removes in no
+    fixed order, so without a common first lock it could deadlock with a writer.
     """
     if name in RESERVED_SPACE_NAMES:
         raise SpaceReserved(f"Space name is reserved: {name}")
@@ -146,18 +173,17 @@ async def delete_space(name: str) -> None:
             await conn.execute("SELECT id FROM memory_spaces WHERE id = %s FOR UPDATE", (space_id,))
 
             cur = await conn.execute(
-                """SELECT (SELECT COUNT(*) FROM chunks WHERE space_id = %s) AS chunks,
-                          (SELECT COUNT(*) FROM entities WHERE space_id = %s) AS entities""",
-                (space_id, space_id),
+                "SELECT COUNT(*) AS n FROM chunks WHERE space_id = %s", (space_id,)
             )
-            counts = await cur.fetchone()
-            chunk_count = int(counts["chunks"])
-            entity_count = int(counts["entities"])
+            chunk_count = int((await cur.fetchone())["n"])
+
+            cur = await conn.execute(_ENTITIES_IN_USE_SQL, (space_id,))
+            entity_count = int((await cur.fetchone())["n"])
 
             if chunk_count or entity_count:
                 raise SpaceNotEmpty(
                     f"Space is not empty: {name} "
-                    f"({chunk_count} memories, {entity_count} graph entities). "
+                    f"({chunk_count} memories, {entity_count} graph entities in use). "
                     "Move or delete its contents first."
                 )
 
@@ -181,6 +207,13 @@ async def move_chunk(chunk_id: str, target_space: str) -> dict[str, Any]:
     relationships are therefore dropped and extraction is re-run against the
     target space. Entities left with no live mentions fall out of the graph
     views on their own.
+
+    Lock order: this takes the chunk row, then the target space row (the
+    foreign-key check of the update), then mention and relationship rows. It
+    never locks an entity row, so it cannot wait for one the delete's cascade
+    holds while holding something the delete needs. The extraction afterwards
+    is an ordinary graph write and takes the space row first. If the target
+    space is deleted in between, the update fails its foreign key, as before.
     """
     from memory_vault.services.ingestion import _run_extraction
 

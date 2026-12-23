@@ -5,6 +5,23 @@ All notable changes to Memory Vault are documented here.
 The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A space whose memories were moved out or purged can be deleted again.**
+  Moving a memory to another space, or purging a forgotten one, removes its
+  mentions but leaves its entities behind, and those leftovers made the delete
+  answer "Space is not empty" for a space that held nothing anyone could see.
+  Entities that nothing mentions or links to any more no longer block the
+  delete and go with the space. An entity that a memory still mentions, forgotten
+  memories included, or that a relationship still links, still blocks it, and the
+  message now counts only those ("graph entities in use"). Spaces already stuck
+  this way can be deleted with no migration. Graph writes and entity merges now
+  take the space row first, so a delete running at the same time can neither
+  deadlock with them nor remove a mention they have just written. Reported in
+  #322.
+
 ## [1.8.0] — 2026-12-21
 
 This release adds the opt-in scheduler, and changes two things you may notice:
