@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 # the next request that waits for a connection starts a new one at once.
 RECONNECT_TIMEOUT_SECONDS = 5.0
 
+# Length of each short wait the pool's helper makes while any client waits for
+# a connection. Each one starts a new attempt when the pool has given up.
+WAIT_SLICE_SECONDS = 1.0
+
 
 class _CountingPool(AsyncConnectionPool):
     """A pool that knows how many of its connections are in use right now.
@@ -37,10 +41,53 @@ class _CountingPool(AsyncConnectionPool):
 
     in_use = 0
 
+    _waiting_clients = 0
+    _nudger: asyncio.Task | None = None
+
     async def getconn(self, timeout: float | None = None):
-        conn = await super().getconn(timeout)
+        """Get a connection; while any client waits, keep new attempts coming.
+
+        A pool gives up on replacing a lost connection after
+        `RECONNECT_TIMEOUT_SECONDS` and then starts nothing by itself. Only a
+        client that begins to wait starts a new attempt, so a client already
+        waiting would wait for nothing. While at least one client waits, a
+        helper task therefore begins a short wait of its own again and again
+        (see `_nudge`). Real clients keep their single wait, so their order and
+        their own timeout are the pool's, unchanged.
+        """
+        self._waiting_clients += 1
+        if self._nudger is None or self._nudger.done():
+            self._nudger = asyncio.create_task(self._nudge(), name="pool-reconnect-nudge")
+        try:
+            conn = await super().getconn(timeout)
+        finally:
+            self._waiting_clients -= 1
         self.in_use += 1
         return conn
+
+    async def _nudge(self) -> None:
+        """Wait for a connection in short slices while clients wait.
+
+        Each new wait makes the pool start a connection attempt when it has
+        none running. The helper stands at the back of the queue, so it never
+        takes a connection from a real client; if it gets one anyway, it hands
+        it straight back.
+        """
+        while self._waiting_clients > 0:
+            try:
+                conn = await super().getconn(WAIT_SLICE_SECONDS)
+            except PoolTimeout:
+                continue
+            except Exception:  # the pool is closing, or closed
+                return
+            await super().putconn(conn)
+
+    async def close(self, timeout: float = 5.0) -> None:
+        nudger, self._nudger = self._nudger, None
+        if nudger is not None and not nudger.done():
+            nudger.cancel()
+            await asyncio.gather(nudger, return_exceptions=True)
+        await super().close(timeout)
 
     async def putconn(self, conn) -> None:
         self.in_use -= 1
