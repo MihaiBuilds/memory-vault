@@ -1,8 +1,8 @@
 """
 FastAPI application factory.
 
-Builds the Memory Vault REST API with routers, middleware, CORS,
-rate limiting, and lifespan-managed database pool.
+Builds the Memory Vault REST API with routers, middleware, CORS, the request
+checks and rate limit, and lifespan-managed database pool.
 """
 
 from __future__ import annotations
@@ -19,10 +19,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from memory_vault import __version__
-from memory_vault.api.deps import RateLimitMiddleware
+from memory_vault.api.deps import auth_enabled
 from memory_vault.api.middleware import RequestIDMiddleware
+from memory_vault.api.request_guard import RequestGuard, listed_origins
 from memory_vault.api.routers import chat, chunks, graph, health, ingest, search, spaces
-from memory_vault.config import env_int
+from memory_vault.config import InvalidSetting, env_int
 from memory_vault.logging_config import configure_logging
 from memory_vault.mcp.http_transport import mcp_http_lifespan, mount_mcp_http
 from memory_vault.models.db import close_pool, init_pool
@@ -59,7 +60,31 @@ def create_app() -> FastAPI:
         redoc_url="/redoc",
     )
 
-    origins = _parse_cors_origins(os.getenv("API_CORS_ORIGINS", "*"))
+    rate_limit = env_int("API_RATE_LIMIT_PER_MIN", 120)
+    if rate_limit < 1:
+        raise InvalidSetting(
+            f"API_RATE_LIMIT_PER_MIN must be 1 or more, got {rate_limit}. "
+            "Leave it unset to use the default (120)."
+        )
+
+    cors_setting = os.getenv("API_CORS_ORIGINS", "*")
+    login_off = not auth_enabled()
+    if login_off:
+        logger.warning(
+            "Login is off (API_AUTH_ENABLED=false): requests are not checked for a token. "
+            "Use this only on a machine that no one else can reach. Pages from other origins "
+            "are refused unless API_CORS_ORIGINS lists them, and '*' counts as no origin."
+        )
+        # With login off '*' means nothing, so a page is only readable when the
+        # operator named it.
+        origins = listed_origins(cors_setting)
+    else:
+        origins = _parse_cors_origins(cors_setting)
+
+    # Added innermost first. A request meets the id layer, then CORS, then the
+    # request checks, so that an early refusal still carries the CORS headers
+    # of an allowed page and the request id.
+    app.add_middleware(RequestGuard, requests_per_minute=rate_limit, cors_origins_raw=cors_setting)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
@@ -67,9 +92,6 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
-    rate_limit = env_int("API_RATE_LIMIT_PER_MIN", 120)
-    app.add_middleware(RateLimitMiddleware, requests_per_minute=rate_limit)
     app.add_middleware(RequestIDMiddleware)
 
     @app.exception_handler(psycopg.OperationalError)

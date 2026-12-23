@@ -1,8 +1,10 @@
 """
-Shared dependencies and middleware:
+Shared dependencies:
   - Bearer token authentication (checks api_tokens table)
-  - In-memory rate limiting (per-client, per-minute sliding window)
   - Token generation and hashing helpers
+
+The rate limit and the checks that run before a request body is read are in
+`memory_vault.api.request_guard`.
 """
 
 from __future__ import annotations
@@ -12,15 +14,11 @@ import hmac
 import logging
 import os
 import secrets
-import time
-from collections import defaultdict, deque
 from dataclasses import dataclass
 from enum import StrEnum
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse, Response
 
 from memory_vault.models.db import execute_query, fetch_all
 
@@ -115,6 +113,12 @@ async def look_up_token(presented: str) -> TokenLookup:
     token that once existed can be told apart from one that never did. That
     distinction never reaches an anonymous caller — it only changes which
     message the holder of a real-but-dead token sees.
+
+    The query names the one hash it wants, so it reads one row through the
+    index on `token_hash` however many tokens exist. It runs for every request
+    that carries a token, before the body is read, so its cost per call matters.
+    Nothing is remembered between calls: a token revoked a moment ago is refused
+    on the very next request.
     """
     presented_hash = hash_token(presented)
 
@@ -122,13 +126,13 @@ async def look_up_token(presented: str) -> TokenLookup:
         """SELECT id, revoked_at,
                   (expires_at IS NOT NULL AND expires_at <= now()) AS is_expired,
                   token_hash
-           FROM api_tokens""",
+           FROM api_tokens
+           WHERE token_hash = %s""",
+        (presented_hash,),
     )
 
-    # Constant-time scan over all tokens. SHA-256 of a 32-byte token gives
-    # effectively-random hashes, so a non-constant-time SQL `=` lookup would
-    # already be hard to time-attack — but compare_digest makes the property
-    # explicit and satisfies the v1.0 security review verbatim.
+    # The database matched on the hash; compare_digest confirms it in constant
+    # time, so the property does not depend on how the index compares.
     matched = None
     for row in rows:
         if hmac.compare_digest(presented_hash, row["token_hash"]):
@@ -204,40 +208,3 @@ async def require_token(
 
     assert result.token_id is not None  # nosec B101 — VALID always carries an id
     await mark_token_used(result.token_id)
-
-
-# ---------------------------------------------------------------------------
-# Rate limiting
-# ---------------------------------------------------------------------------
-
-
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Sliding-window rate limit keyed by client IP."""
-
-    def __init__(self, app, requests_per_minute: int = 120) -> None:
-        super().__init__(app)
-        self._limit = requests_per_minute
-        self._window = 60.0
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
-
-    async def dispatch(self, request: Request, call_next) -> Response:
-        if request.url.path in ("/api/health", "/docs", "/redoc", "/openapi.json"):
-            return await call_next(request)
-
-        client = request.client.host if request.client else "unknown"
-        now = time.monotonic()
-        hits = self._hits[client]
-
-        while hits and now - hits[0] > self._window:
-            hits.popleft()
-
-        if len(hits) >= self._limit:
-            retry_after = int(self._window - (now - hits[0])) + 1
-            return JSONResponse(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                content={"detail": "Rate limit exceeded"},
-                headers={"Retry-After": str(retry_after)},
-            )
-
-        hits.append(now)
-        return await call_next(request)

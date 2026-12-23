@@ -124,6 +124,16 @@ async def _clean_tables(_test_database):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _fresh_health_answer():
+    """The health route reuses its database check for a few seconds; a test starts without one."""
+    from memory_vault.api.routers import health
+
+    health._reset_cache()
+    yield
+    health._reset_cache()
+
+
 # ---------------------------------------------------------------------------
 # FastAPI app + HTTP client
 # ---------------------------------------------------------------------------
