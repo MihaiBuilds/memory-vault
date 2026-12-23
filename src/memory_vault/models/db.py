@@ -12,7 +12,7 @@ from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool, PoolTimeout
+from psycopg_pool import AsyncConnectionPool, PoolClosed, PoolTimeout
 
 from memory_vault.config import settings
 
@@ -68,19 +68,27 @@ class _CountingPool(AsyncConnectionPool):
     async def _nudge(self) -> None:
         """Wait for a connection in short slices while clients wait.
 
-        Each new wait makes the pool start a connection attempt when it has
-        none running. The helper stands at the back of the queue, so it never
-        takes a connection from a real client; if it gets one anyway, it hands
-        it straight back.
+        It sleeps one slice first, so a request that gets its connection at
+        once costs the pool nothing. After that, each new wait makes the pool
+        start a connection attempt when it has none running. A client that
+        arrives after the helper stands behind it in the queue, so a
+        connection can pass through the helper; it hands it straight back.
+        An unexpected error is logged and the loop goes on after a pause, so
+        waiting clients are never left with nobody trying, and never with a
+        busy loop.
         """
+        await asyncio.sleep(WAIT_SLICE_SECONDS)
         while self._waiting_clients > 0:
             try:
                 conn = await super().getconn(WAIT_SLICE_SECONDS)
+                await super().putconn(conn)
             except PoolTimeout:
                 continue
-            except Exception:  # the pool is closing, or closed
+            except PoolClosed:
                 return
-            await super().putconn(conn)
+            except Exception:
+                logger.warning("pool reconnect helper failed, trying again", exc_info=True)
+                await asyncio.sleep(WAIT_SLICE_SECONDS)
 
     async def close(self, *args, **kwargs) -> None:
         nudger, self._nudger = self._nudger, None

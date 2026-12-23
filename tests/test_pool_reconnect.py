@@ -250,3 +250,38 @@ async def test_no_helper_runs_when_nobody_waits_and_none_is_left_after_close(
     assert idle == 0
     assert while_waiting == 1
     assert helpers() == []
+
+
+async def test_normal_requests_with_free_connections_cost_the_helper_nothing(
+    forwarder, own_pool_slot
+):
+    from psycopg_pool import AsyncConnectionPool
+
+    calls = 0
+    original = AsyncConnectionPool.getconn
+
+    async def counting(self, timeout=None):
+        nonlocal calls
+        calls += 1
+        return await original(self, timeout)
+
+    pool = await init_pool(min_size=2, max_size=4, conninfo=forwarder.conninfo)
+    try:
+        await pool.wait(timeout=10)
+        size_before = pool.get_stats()["pool_size"]
+        AsyncConnectionPool.getconn = counting
+
+        async def one() -> None:
+            async with pool.connection() as conn:
+                await conn.execute("SELECT 1")
+
+        for _ in range(3):
+            await one()
+        await asyncio.gather(one(), one())
+        size_after = pool.get_stats()["pool_size"]
+    finally:
+        AsyncConnectionPool.getconn = original
+        await db_module.close_pool()
+
+    assert calls == 5  # one for each request, none for the helper
+    assert size_after == size_before
