@@ -53,7 +53,7 @@ RUN set -e; \
     export LOG_FILE=/tmp/import-check.log; \
     pip freeze; \
     python -I -c "import memory_vault.mcp.server"; \
-    python -I -c "import memory_vault.extraction.spacy_extractor as m; assert m._SPACY_READY, 'the spaCy model did not load'"; \
+    python -I -c "import memory_vault.extraction.spacy_extractor as m; assert m._get_nlp() is not None, 'the spaCy model did not load'"; \
     rm -f /tmp/import-check.log*
 
 # Bake the embedding model in at build time. An MCP server is launched by a
