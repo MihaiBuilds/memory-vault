@@ -148,8 +148,8 @@ class TestTheEdgeOfEachLimit:
         if framing == "length":
             assert over.pulled == 0
 
-    async def test_a_length_that_understates_the_body_cannot_get_more_past_the_limit(self):
-        token = await create_token("liar")
+    async def test_a_body_longer_than_its_declared_length_is_still_limited(self):
+        token = await create_token("short-length")
         guard = RequestGuard(_read_everything_app, requests_per_minute=1000)
 
         wire = await _run(guard, "/api/search", _headers(token, 10), _pieces(JSON_BODY_LIMIT + MIB))
@@ -301,3 +301,73 @@ class TestTheDatabaseBeingDown:
         assert wire.status == 503
         assert reached == []
         assert (b"retry-after", b"5") in wire.sent[0]["headers"]
+
+
+async def _ok_app(scope, receive, send):
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"ok"})
+
+
+class TestPagesAndRootPath:
+    async def test_pages_load_after_the_address_is_over_its_limit_and_the_api_does_not(self):
+        guard = RequestGuard(_ok_app, requests_per_minute=2)
+        for _ in range(2):
+            await _run(guard, "/api/search", [], [], method="GET")
+        over = await _run(guard, "/api/search", [], [], method="GET")
+
+        pages = [
+            await _run(guard, path, [], [], method=method)
+            for method, path in (
+                ("GET", "/"),
+                ("HEAD", "/"),
+                ("GET", "/index.html"),
+                ("GET", "/assets/index-abc.js"),
+                ("GET", "/memories/some-page"),
+            )
+        ]
+
+        assert over.status == 429
+        assert [p.status for p in pages] == [200] * 5
+
+    async def test_a_root_path_that_is_only_a_string_prefix_of_api_is_not_stripped(self):
+        guard = RequestGuard(_ok_app, requests_per_minute=1000)
+        scope = _scope("/api/search", [], "GET")
+        scope["root_path"] = "/ap"
+        wire = Wire([])
+
+        await asyncio.wait_for(guard(scope, wire.receive, wire.send), TIMEOUT)
+
+        assert wire.status == 401, "/api/search still needs a token"
+
+    async def test_a_root_path_at_a_slash_boundary_is_stripped(self):
+        guard = RequestGuard(_ok_app, requests_per_minute=1000)
+        scope = _scope("/prefix/api/search", [], "GET")
+        scope["root_path"] = "/prefix"
+        wire = Wire([])
+
+        await asyncio.wait_for(guard(scope, wire.receive, wire.send), TIMEOUT)
+
+        assert wire.status == 401
+
+
+class TestAnOverrunIsLoggedByType:
+    async def test_the_exception_type_is_logged_and_no_body_text(self, caplog):
+        token = await create_token("log")
+
+        async def failing_app(scope, receive, send):
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    raise ValueError("secret body text")
+
+        guard = RequestGuard(failing_app, requests_per_minute=1000)
+
+        with caplog.at_level("WARNING"):
+            wire = await _run(
+                guard, "/api/search", _headers(token, None), _pieces(JSON_BODY_LIMIT + 2 * MIB)
+            )
+
+        assert wire.status == 413
+        text = " ".join(r.getMessage() for r in caplog.records)
+        assert "ValueError" in text
+        assert "secret body text" not in text

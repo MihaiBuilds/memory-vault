@@ -24,7 +24,7 @@ from memory_vault.models.db import execute_query, fetch_one
 MIB = 1024 * 1024
 _PIECE = b"x" * MIB
 RELAY = ("198.51.100.7", 4711)
-MADE_UP = "mv_" + "A" * 43
+UNKNOWN_TOKEN = "mv_" + "A" * 43
 
 
 class Body:
@@ -111,7 +111,7 @@ async def _revoked_token() -> str:
 async def _token_for(case: str) -> str | None:
     return {
         "no_header": None,
-        "made_up": MADE_UP,
+        "unknown_token": UNKNOWN_TOKEN,
         "revoked": await _revoked_token() if case == "revoked" else None,
         "expired": await _expired_token() if case == "expired" else None,
     }[case]
@@ -119,7 +119,7 @@ async def _token_for(case: str) -> str | None:
 
 class TestARequestWithoutAValidTokenIsRefusedBeforeItsBodyIsRead:
     @pytest.mark.parametrize("framing", ["length", "chunked"])
-    @pytest.mark.parametrize("case", ["no_header", "made_up", "revoked", "expired"])
+    @pytest.mark.parametrize("case", ["no_header", "unknown_token", "revoked", "expired"])
     @pytest.mark.parametrize("route", ["file", "search"])
     async def test_refused_without_reading(self, app, route, case, framing):
         path, content_type, build = ROUTES[route]
@@ -141,7 +141,7 @@ class TestARequestWithoutAValidTokenIsRefusedBeforeItsBodyIsRead:
             r = await client.post(
                 "/api/ingest/files",
                 content=body,
-                headers=_headers(body, "chunked", UPLOAD_TYPE, MADE_UP),
+                headers=_headers(body, "chunked", UPLOAD_TYPE, UNKNOWN_TOKEN),
             )
 
         assert r.status_code == 401
@@ -154,7 +154,10 @@ class TestARequestWithoutAValidTokenIsRefusedBeforeItsBodyIsRead:
             r = await client.post(
                 "/api/search",
                 content=body,
-                headers={"Authorization": f"Basic {MADE_UP}", "Content-Type": "application/json"},
+                headers={
+                    "Authorization": f"Basic {UNKNOWN_TOKEN}",
+                    "Content-Type": "application/json",
+                },
             )
 
         assert r.status_code == 401
@@ -165,13 +168,13 @@ class TestARequestWithoutAValidTokenIsRefusedBeforeItsBodyIsRead:
 
         async with make_client(app) as client:
             missing = await client.get("/api/spaces")
-            made_up = await client.get(
-                "/api/spaces", headers={"Authorization": f"Bearer {MADE_UP}"}
+            unknown = await client.get(
+                "/api/spaces", headers={"Authorization": f"Bearer {UNKNOWN_TOKEN}"}
             )
             late = await client.get("/api/spaces", headers={"Authorization": f"Bearer {expired}"})
 
         assert missing.json()["detail"] == "Missing or invalid Authorization header"
-        assert made_up.json()["detail"] == "Invalid or revoked token"
+        assert unknown.json()["detail"] == "Invalid or revoked token"
         assert late.json()["detail"] == "Token expired"
         assert missing.headers["www-authenticate"] == "Bearer"
 
@@ -338,14 +341,14 @@ class TestLoginOffOnlyAnswersToItsOwnPages:
         monkeypatch.setenv("API_CORS_ORIGINS", "*")
         return create_app()
 
-    async def test_a_page_from_another_port_gets_no_readable_answer(self, off):
+    async def test_another_origin_is_refused_on_get(self, off):
         async with make_client(off, "http://localhost:8000") as client:
             r = await client.get("/api/spaces", headers={"Origin": "http://localhost:3000"})
 
         assert r.status_code == 403
         assert "access-control-allow-origin" not in r.headers
 
-    async def test_a_page_from_another_port_cannot_store(self, off):
+    async def test_another_origin_is_refused_on_post(self, off):
         before = await fetch_one("SELECT COUNT(*) AS n FROM chunks")
 
         async with make_client(off, "http://localhost:8000") as client:
@@ -359,7 +362,7 @@ class TestLoginOffOnlyAnswersToItsOwnPages:
         assert r.status_code == 403
         assert after["n"] == before["n"]
 
-    async def test_a_page_from_another_port_cannot_forget(self, off):
+    async def test_another_origin_is_refused_on_delete(self, off):
         chunk = await fetch_one(
             "INSERT INTO chunks (space_id, content, chunk_index) "
             "VALUES ((SELECT id FROM memory_spaces WHERE name = 'default'), 'keep me', 0) "
@@ -380,14 +383,14 @@ class TestLoginOffOnlyAnswersToItsOwnPages:
     @pytest.mark.parametrize(
         "host",
         [
-            "evil.example",
-            "evil.example:8000",
-            "localhost.evil.example",
-            "127.0.0.1.evil.example",
+            "other.example",
+            "other.example:8000",
+            "localhost.other.example",
+            "127.0.0.1.other.example",
             "localhost:80x",
             "localhost:",
             "user@localhost",
-            "localhost:8000, evil.example",
+            "localhost:8000, other.example",
             "",
         ],
     )
@@ -430,7 +433,7 @@ class TestLoginOffOnlyAnswersToItsOwnPages:
             "https://localhost:8000",
             "http://localhost",
             "http://127.0.0.1:8000",
-            "http://localhost:8000.evil.example",
+            "http://localhost:8000.other.example",
             "http://localhost:8000/path",
             "http://user@localhost:8000",
             "file://",
@@ -482,6 +485,16 @@ class TestLoginOffOnlyAnswersToItsOwnPages:
         assert own_page.status_code == 200
         assert other_port.status_code == 400
 
+    async def test_names_listed_for_mcp_do_not_open_the_rest_api(self, monkeypatch):
+        monkeypatch.setenv("API_AUTH_ENABLED", "false")
+        monkeypatch.setenv("MCP_HTTP_ALLOWED_HOSTS", "mybox,mybox:*")
+        app = create_app()
+
+        async with make_client(app, "http://mybox:8000") as client:
+            r = await client.get("/api/spaces")
+
+        assert r.status_code == 400
+
     async def test_the_container_health_check_still_works(self, off):
         async with make_client(off, "http://localhost:8000") as client:
             r = await client.get("/api/health")
@@ -527,3 +540,24 @@ class TestLoginOnIsUnchanged:
             create_app()
 
         assert not any("login is off" in r.getMessage().lower() for r in caplog.records)
+
+
+class TestMcpRefusalsCarryTheTransportsChallenge:
+    async def test_a_post_with_a_body_gets_the_same_header_and_body_as_the_transport(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("MCP_HTTP_ENABLED", "true")
+        monkeypatch.setenv("MCP_HTTP_PUBLIC_URL", "https://vault.example.test")
+        app = create_app()
+
+        async with make_client(app, "http://127.0.0.1:8000") as client:
+            from_transport = await client.get("/api/mcp/sse")
+            from_layer = await client.post(
+                "/api/mcp/http", content=b"{}", headers={"Content-Type": "application/json"}
+            )
+
+        assert from_transport.status_code == from_layer.status_code == 401
+        challenge = from_transport.headers["www-authenticate"]
+        assert "resource_metadata=" in challenge
+        assert from_layer.headers["www-authenticate"] == challenge
+        assert from_layer.json() == from_transport.json()

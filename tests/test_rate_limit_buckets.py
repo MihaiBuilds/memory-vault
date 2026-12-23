@@ -1,10 +1,9 @@
 """
 Who a request is counted against, and what the health answer costs.
 
-Only a valid token has a limit of its own. Everything else (no header, a
-malformed or made-up token, a revoked or expired one) is counted against the
-address it came from. Behind a relay every caller has the same address, so a
-caller who is over the anonymous limit must not stop the owner's valid token.
+Only a valid token has a limit of its own. Everything else (no header, or a
+token that is not valid) is counted against the address it came from. Behind a
+relay every caller has the same address, and a valid token keeps its own count.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from memory_vault.api.app import create_app
 from memory_vault.api.deps import create_token, hash_token, look_up_token, revoke_token
 from memory_vault.config import InvalidSetting
 from memory_vault.models.db import execute_query
-from tests.test_request_checks import MADE_UP, RELAY, make_client
+from tests.test_request_checks import RELAY, UNKNOWN_TOKEN, make_client
 
 LIMIT = 5
 
@@ -39,37 +38,37 @@ async def _spend_the_anonymous_limit(client, headers_for) -> None:
     assert r.status_code == 429, "the caller should be over the limit by now"
 
 
-class TestAnAnonymousCallerDoesNotLockTheOwnerOut:
+class TestAValidTokenIsCountedSeparately:
     @pytest.mark.parametrize(
         "kind",
-        ["no_token", "one_made_up_token", "a_new_made_up_token_each_time", "a_revoked_token"],
+        ["no_token", "one_unknown_token", "a_new_unknown_token_each_time", "a_revoked_token"],
     )
-    async def test_the_owner_behind_the_same_address_is_still_answered(self, limited, kind):
-        owner = await create_token("owner")
+    async def test_a_valid_token_behind_the_same_address_is_still_answered(self, limited, kind):
+        valid = await create_token("valid")
         revoked = await create_token("revoked-one")
         assert await revoke_token(revoked[:11])
         headers_for = {
             "no_token": lambda i: {},
-            "one_made_up_token": lambda i: _bearer(MADE_UP),
-            "a_new_made_up_token_each_time": lambda i: _bearer("mv_" + f"{i:043d}"),
+            "one_unknown_token": lambda i: _bearer(UNKNOWN_TOKEN),
+            "a_new_unknown_token_each_time": lambda i: _bearer("mv_" + f"{i:043d}"),
             "a_revoked_token": lambda i: _bearer(revoked),
         }[kind]
 
         async with make_client(limited, peer=RELAY) as client:
             await _spend_the_anonymous_limit(client, headers_for)
             again = await client.get("/api/spaces", headers=headers_for(0))
-            mine = await client.get("/api/spaces", headers=_bearer(owner))
+            own = await client.get("/api/spaces", headers=_bearer(valid))
 
         assert again.status_code == 429, "the anonymous caller keeps getting 429"
-        assert mine.status_code == 200, mine.text
+        assert own.status_code == 200, own.text
 
     async def test_another_address_is_not_affected(self, limited):
-        owner = await create_token("owner")
+        valid = await create_token("valid")
 
-        async with make_client(limited, peer=RELAY) as noisy:
-            await _spend_the_anonymous_limit(noisy, lambda i: {})
+        async with make_client(limited, peer=RELAY) as anonymous:
+            await _spend_the_anonymous_limit(anonymous, lambda i: {})
         async with make_client(limited, peer=("203.0.113.9", 1)) as other:
-            r = await other.get("/api/spaces", headers=_bearer(owner))
+            r = await other.get("/api/spaces", headers=_bearer(valid))
 
         assert r.status_code == 200
 
@@ -80,6 +79,49 @@ class TestAnAnonymousCallerDoesNotLockTheOwnerOut:
 
         assert r.status_code == 429
         assert 1 <= int(r.headers["retry-after"]) <= 61
+
+
+class TestPagesAreNotCounted:
+    """The dashboard page and its files are never answered 429."""
+
+    async def test_with_the_address_over_its_limit_pages_load_and_the_api_still_counts(
+        self, limited
+    ):
+        valid = await create_token("valid")
+
+        async with make_client(limited, peer=RELAY) as client:
+            await _spend_the_anonymous_limit(client, lambda i: {})
+            pages = [
+                (await client.get(path)).status_code
+                for path in ("/", "/index.html", "/assets/index.js", "/memories/some-page")
+            ]
+            head = (await client.head("/")).status_code
+            api = await client.get("/api/spaces", headers=_bearer(valid))
+            anonymous = await client.get("/api/spaces")
+
+        assert 429 not in pages and head != 429
+        assert api.status_code == 200
+        assert anonymous.status_code == 429
+
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("GET", "/api"),
+            ("GET", "/api/"),
+            ("GET", "/api/unknown"),
+            ("GET", "/api/mcp/sse"),
+            ("HEAD", "/api/spaces"),
+            ("GET", "/%61pi/spaces"),
+            ("POST", "/"),
+            ("DELETE", "/index.html"),
+        ],
+    )
+    async def test_no_path_to_the_api_or_the_mcp_mount_is_exempt(self, limited, method, path):
+        async with make_client(limited, peer=RELAY) as client:
+            await _spend_the_anonymous_limit(client, lambda i: {})
+            r = await client.request(method, path)
+
+        assert r.status_code == 429, f"{method} {path} answered {r.status_code}"
 
 
 class TestAValidTokenHasALimitOfItsOwn:
@@ -106,7 +148,7 @@ class TestAValidTokenHasALimitOfItsOwn:
         assert r.status_code == 200
 
     async def test_a_valid_token_is_not_counted_against_its_address(self, limited):
-        token = await create_token("owner")
+        token = await create_token("valid")
 
         async with make_client(limited, peer=RELAY) as client:
             for _ in range(LIMIT):
@@ -257,14 +299,14 @@ async def test_expired_tokens_are_anonymous_for_the_limit(limited):
         "UPDATE api_tokens SET expires_at = now() - interval '1 minute' WHERE token_prefix = %s",
         (token[:11],),
     )
-    owner = await create_token("owner")
+    valid = await create_token("valid")
 
     async with make_client(limited, peer=RELAY) as client:
         for _ in range(LIMIT):
             r = await client.get("/api/spaces", headers=_bearer(token))
             assert r.status_code == 401
         over = await client.get("/api/spaces", headers=_bearer(token))
-        mine = await client.get("/api/spaces", headers=_bearer(owner))
+        own = await client.get("/api/spaces", headers=_bearer(valid))
 
     assert over.status_code == 429
-    assert mine.status_code == 200
+    assert own.status_code == 200

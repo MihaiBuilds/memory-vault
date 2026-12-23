@@ -14,9 +14,8 @@ In the order they run:
    checks of both and is left to them.
 2. Who the caller is. A request that carries a bearer token is checked against
    the database, whatever else is true of it. A valid token is counted against
-   its own limit; every other caller (no header, a malformed or made-up token,
-   a revoked or expired one) is counted against the address it came from. The
-   limit for an address therefore never stops a valid token.
+   its own limit; every other caller (no header, or a token that is not valid)
+   is counted against the address it came from.
 3. A route that needs a token and has none that is valid is answered 401 here,
    before any of the body is read.
 4. The body has a limit per route. It is judged by `Content-Length` before the
@@ -32,7 +31,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 import time
 from collections import OrderedDict, deque
@@ -46,7 +44,8 @@ from memory_vault.api.deps import (
     auth_enabled,
     look_up_token,
 )
-from memory_vault.mcp.http_transport import MCP_MOUNT_PATH, allowed_hosts
+from memory_vault.config import env_str
+from memory_vault.mcp.http_transport import _DEFAULT_PUBLIC_URL, MCP_MOUNT_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +62,8 @@ _FILE_PATH = "/api/ingest/file"
 _BATCH_PATH = "/api/ingest/files"
 
 # Paths that are never counted against a limit: the container's own health
-# check and the generated documentation.
+# check and the generated documentation. A GET or HEAD for the dashboard page
+# and its files (anything outside /api/) is not counted either: see `_is_page`.
 _NOT_LIMITED = frozenset({"/api/health", "/docs", "/redoc", "/openapi.json"})
 _OPEN_API_PATH = "/api/health"
 
@@ -71,8 +71,7 @@ _OPEN_API_PATH = "/api/health"
 # worth a database round trip.
 _MAX_TOKEN_CHARS = 256
 
-# Token lookups that may run at once. The pool is small and serves everything
-# else, so a flood of lookups must queue before it can take every connection.
+# Token lookups share the pool; at most this many run at once.
 _LOOKUPS_AT_ONCE = 4
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
@@ -145,9 +144,22 @@ def _route_path(scope) -> str:
     """The request path relative to the mount point, the way the router sees it."""
     path = scope.get("path", "")
     root = scope.get("root_path", "")
-    if root and path.startswith(root):
+    # The prefix comes off only at a "/" boundary, as Starlette does: a root
+    # path of "/ap" is not a prefix of "/api".
+    if root and path.startswith(root) and (path == root or path[len(root)] == "/"):
         path = path[len(root) :]
     return path or "/"
+
+
+def _is_page(scope, path: str) -> bool:
+    """A GET or HEAD for the dashboard page or one of its files.
+
+    Anything at or under /api (which holds every route and the MCP mount) is
+    never a page, whatever else the path looks like.
+    """
+    if scope.get("method", "GET") not in ("GET", "HEAD"):
+        return False
+    return not (path == "/api" or path.startswith("/api/"))
 
 
 def _first_header(scope, name: bytes) -> str | None:
@@ -271,10 +283,7 @@ class _LoginOffChecks:
 
     def __init__(self, cors_origins_raw: str) -> None:
         self.origins = listed_origins(cors_origins_raw)
-        raw_hosts = os.getenv("MCP_HTTP_ALLOWED_HOSTS")
         self.hosts = [_authority(o) for o in self.origins]
-        if raw_hosts and raw_hosts.strip():
-            self.hosts += allowed_hosts()
 
     def host_ok(self, host_header: str | None) -> bool:
         if host_header is None:
@@ -322,14 +331,17 @@ class _LoginOffChecks:
 # ---------------------------------------------------------------------------
 
 
-async def _respond(send, status: int, detail: str, headers: dict[str, str] | None = None) -> None:
-    """A complete JSON answer that closes the connection.
-
-    Closing matters when the body was not read: the client may still be sending
-    it, and keeping the connection for another request would mean reading the
-    rest first.
+async def _respond(
+    send,
+    status: int,
+    detail: str,
+    headers: dict[str, str] | None = None,
+    body_object: dict | None = None,
+) -> None:
+    """A complete JSON answer. The connection is closed after it, since the
+    request body may not have been read.
     """
-    body = json.dumps({"detail": detail}).encode()
+    body = json.dumps(body_object if body_object is not None else {"detail": detail}).encode()
     raw = [
         (b"content-type", b"application/json"),
         (b"content-length", str(len(body)).encode()),
@@ -339,6 +351,28 @@ async def _respond(send, status: int, detail: str, headers: dict[str, str] | Non
         raw.append((name.lower().encode("latin-1"), value.encode("latin-1")))
     await send({"type": "http.response.start", "status": status, "headers": raw})
     await send({"type": "http.response.body", "body": body})
+
+
+async def _respond_mcp_unauthorized(send) -> None:
+    """The 401 the MCP transport itself sends, header and body alike."""
+    from mcp.server.auth.routes import build_resource_metadata_url
+    from pydantic import AnyHttpUrl
+
+    metadata = build_resource_metadata_url(
+        AnyHttpUrl(env_str("MCP_HTTP_PUBLIC_URL", _DEFAULT_PUBLIC_URL))
+    )
+    description = "Authentication required"
+    challenge = (
+        f'Bearer error="invalid_token", error_description="{description}", '
+        f'resource_metadata="{metadata}"'
+    )
+    await _respond(
+        send,
+        401,
+        description,
+        {"WWW-Authenticate": challenge},
+        {"error": "invalid_token", "error_description": description},
+    )
 
 
 _TOKEN_REFUSALS = {
@@ -404,12 +438,16 @@ class RequestGuard:
                 return
         valid = lookup is not None and lookup.is_valid
 
-        if path not in _NOT_LIMITED:
+        if path not in _NOT_LIMITED and not _is_page(scope, path):
             key = f"token:{lookup.token_id}" if valid else f"address:{_client_address(scope)}"
             retry_after = self.limiter.hit(key)
             if retry_after is not None:
                 await _respond(send, 429, "Rate limit exceeded", {"Retry-After": str(retry_after)})
                 return
+
+        if needs_token and not valid and _is_mcp_path(path):
+            await _respond_mcp_unauthorized(send)
+            return
 
         if needs_token and not valid:
             detail = _MISSING if lookup is None else _TOKEN_REFUSALS[lookup.status]
@@ -473,8 +511,12 @@ class RequestGuard:
 
         try:
             await self.app(scope, counted_receive, counted_send)
-        except Exception:
+        except Exception as exc:
             if not body.exceeded:
                 raise
+            logger.warning(
+                "The application raised %s after the request body went over its limit",
+                type(exc).__name__,
+            )
         if body.exceeded and not body.app_started and not body.replaced:
             await _respond(send, 413, too_large)
