@@ -18,6 +18,35 @@ from memory_vault.config import settings
 
 logger = logging.getLogger(__name__)
 
+# How long a pool keeps trying to replace one lost connection before it gives
+# up on that attempt. The default is five minutes, with a wait that doubles
+# after each failure, so a pool that lost its database can sit idle for tens of
+# seconds after the database is back. A short limit ends an attempt early, and
+# the next request that waits for a connection starts a new one at once.
+RECONNECT_TIMEOUT_SECONDS = 5.0
+
+
+class _CountingPool(AsyncConnectionPool):
+    """A pool that knows how many of its connections are in use right now.
+
+    Uses only the public `getconn` and `putconn`, which `connection()` calls.
+    Pool statistics cannot tell a connection in use from one that is still
+    being made, and the health check has to tell a busy pool from one that
+    lost its database.
+    """
+
+    in_use = 0
+
+    async def getconn(self, timeout: float | None = None):
+        conn = await super().getconn(timeout)
+        self.in_use += 1
+        return conn
+
+    async def putconn(self, conn) -> None:
+        self.in_use -= 1
+        await super().putconn(conn)
+
+
 _pool: AsyncConnectionPool | None = None
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
@@ -51,8 +80,9 @@ async def init_pool(
     if _pool is not None:
         return _pool
 
-    pool = AsyncConnectionPool(
+    pool = _CountingPool(
         conninfo=conninfo or settings.database_url,
+        reconnect_timeout=RECONNECT_TIMEOUT_SECONDS,
         min_size=min_size,
         max_size=max_size,
         open=False,
@@ -267,11 +297,12 @@ async def has_column(table: str, column: str) -> bool:
 
 
 # How long the health check waits, in two steps, so that it answers within five
-# seconds. First for a connection from the pool. When none comes in that time
-# the pool is either fully in use (busy) or cannot reach the database (down),
-# and a direct connection tells the two apart.
-HEALTH_POOL_WAIT_SECONDS = 2.0
-HEALTH_PROBE_SECONDS = 2.0
+# seconds. First for a connection from the pool, as a normal request would get
+# one. When none comes in that time, the pool is either really busy (every
+# connection checked out) or it cannot give a connection (the database is down,
+# or the pool has not reconnected yet). Only the first is "ok".
+HEALTH_POOL_WAIT_SECONDS = 3.0
+HEALTH_PROBE_SECONDS = 1.5
 
 
 async def _probe_database(pool: AsyncConnectionPool) -> None:
@@ -297,10 +328,11 @@ async def _probe_database(pool: AsyncConnectionPool) -> None:
 async def health_check() -> dict[str, Any]:
     """Run a lightweight check and return pool + server status.
 
-    A pool that has no free connection is not a database that is down. After a
-    short wait for the pool, a direct connection decides: when it works the
-    database is up and the app is busy ("healthy", with `busy` set); when it
-    fails the database is down ("unhealthy").
+    "Healthy" means a normal request sent now would get a connection: at once,
+    or after waiting its turn because every connection is really in use (then
+    `busy` is set, and a direct connection confirms the database answers).
+    A pool that has no connection to give while some of its connections are not
+    in use is still reconnecting, or its database is down: "unhealthy".
     """
     pool = await get_pool()
     try:
@@ -314,6 +346,12 @@ async def health_check() -> dict[str, Any]:
                 "pool_size": pool.get_stats()["pool_size"],
             }
     except PoolTimeout as e:
+        in_use = getattr(pool, "in_use", 0)
+        if in_use < pool.max_size:
+            logger.error(
+                "Health check failed: %s (%d of %d connections in use)", e, in_use, pool.max_size
+            )
+            return {"status": "unhealthy", "error": str(e)}
         try:
             await _probe_database(pool)
         except Exception as probe_error:
