@@ -9,11 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Tighter request checks.**
+  - Requests that need a token are checked first; a missing or invalid token is
+    answered 401.
+  - Request bodies have a size limit per route: 16 MB for JSON, 26 MB for one
+    file and 101 MB for a batch of files. A larger body is answered 413, by its
+    declared length before any of it is read, or as soon as the bytes received
+    pass the limit when no length is declared. A batch above its limit is
+    refused as a whole.
+  - The rate limit counts a valid token on its own. Requests without a valid
+    token are counted against the address they came from. The dashboard page and
+    its files are not counted. Counters with no recent requests are dropped.
+  - `/api/health` reuses its database check for a few seconds.
+  - With login off (`API_AUTH_ENABLED=false`), the server answers only to
+    `localhost`, `127.0.0.1`, `[::1]` and names listed in `API_CORS_ORIGINS`,
+    and accepts a request with an `Origin` header only from its own page or a
+    listed origin. `*` in `API_CORS_ORIGINS` counts as no origin in that mode. A warning is
+    logged at start. The README says to use login off only on a machine no one
+    else can reach, with the port published as `127.0.0.1:8000:8000`.
+  - `API_RATE_LIMIT_PER_MIN` of 0 or below now stops the start with a clear
+    message.
+- **A purge removes the graph entities that no memory uses any more.** The names
+  taken from a purged memory are removed from the graph. Entities that another
+  memory still mentions or links to stay, and so does the search history.
 - **Graph writes, moves and paging keep their data whole.**
   - Two memories stored at the same moment that named the same things in a
     different order could deadlock, and one of them silently ended with no graph
     links. Entities are now written in a fixed order, and a write that still
     hits a deadlock is tried again, up to three tries.
+  - Graph writes, entity merges and purges in one space now run one after the
+    other. Work in other spaces does not wait, and neither does storing a memory
+    or moving one into the space. Graph writes and merges wait inside the
+    process, one per space and a few at a time overall, without holding a
+    database connection, so a space that is busy in another process does not
+    use up the connection pool for other requests. A purge waits for writes in
+    the spaces it purges from, and writes to those spaces wait until it has
+    finished.
   - Moving a memory to a space that already holds the same text (a forgotten
     copy counts, and so does the same part of the same file) now answers 409
     over REST and a plain message over MCP, instead of a database error. The

@@ -318,10 +318,13 @@ class TestLimits:
     async def test_the_batch_stays_under_its_aggregate_cap(self, client, auth_headers):
         """
         Each file is under the per-file cap; together they pass the batch cap.
-        This is the case a per-file limit alone does not catch.
+        This is the case a per-file limit alone does not catch. The whole
+        request stays under the body limit, which is a little above the batch
+        cap, so it is the batch cap that answers and not the body limit.
         """
-        one_file = MAX_UPLOAD_BYTES - 1024
-        count = (MAX_BATCH_BYTES // one_file) + 2
+        one_file = 20 * 1024 * 1024 + 100 * 1024
+        count = 5
+        assert one_file * count > MAX_BATCH_BYTES, "the files together must pass the cap"
         files = [_file(f"big{i}.md", b"x" * one_file) for i in range(count)]
 
         r = await _post(client, auth_headers, files, space="bl4")

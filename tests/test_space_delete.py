@@ -295,9 +295,8 @@ class TestLeftoverEntities:
 
         result = await purge_forgotten_memories(30)
         assert result["purged"] == 1
-        assert await _count("SELECT COUNT(*) AS n FROM entities WHERE space_id = %s", (old_id,)), (
-            "precondition: leftovers remain after the purge"
-        )
+        # A purge removes the names it took from the memory, so none are left.
+        assert not await _count("SELECT COUNT(*) AS n FROM entities WHERE space_id = %s", (old_id,))
 
         r = await client.delete("/api/spaces/pg-a", headers=auth_headers)
         assert r.status_code == 204, r.text

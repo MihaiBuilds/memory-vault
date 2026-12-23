@@ -530,7 +530,14 @@ memory-vault token list
 memory-vault token revoke mv_abc1234
 ```
 
-To disable auth entirely (local dev only), set `API_AUTH_ENABLED=false`.
+To disable auth entirely, set `API_AUTH_ENABLED=false`. Use this only on a
+machine that no one else can reach: with login off, anything that can reach the
+port can read and change your memories. In `docker-compose.yml`, publish the port
+as `"127.0.0.1:8000:8000"` so only this machine can connect. With login off the
+server answers only to `localhost`, `127.0.0.1` and `[::1]`, and only to pages
+from its own address; to use another name or page, list it in
+`API_CORS_ORIGINS` (a `*` there counts as no origin). MCP over HTTP always needs
+a token.
 
 ### Endpoints
 
@@ -616,9 +623,9 @@ curl -X POST http://localhost:8000/api/ingest/file \
 |----------|---------|-------------|
 | `API_HOST` | `0.0.0.0` | Bind address |
 | `API_PORT` | `8000` | Port |
-| `API_AUTH_ENABLED` | `true` | Set `false` to disable bearer auth (local dev only) |
-| `API_CORS_ORIGINS` | `*` | Comma-separated allowed origins, or `*` |
-| `API_RATE_LIMIT_PER_MIN` | `120` | Per-IP request limit per minute |
+| `API_AUTH_ENABLED` | `true` | Set `false` to disable bearer auth, only on a machine no one else can reach |
+| `API_CORS_ORIGINS` | `*` | Comma-separated allowed origins, or `*`. With login off, `*` counts as no origin |
+| `API_RATE_LIMIT_PER_MIN` | `120` | Request limit per minute: per valid token, and per address for everything else. Must be 1 or more |
 
 ---
 

@@ -25,7 +25,7 @@ import logging
 
 import pytest
 
-from memory_vault.extraction.graph_writer import write_graph_for_chunk
+from memory_vault.extraction.graph_writer import _write_once, write_graph_for_chunk
 from memory_vault.extraction.spacy_extractor import (
     Entity,
     Relationship,
@@ -529,7 +529,7 @@ class TestWriterAndMergeDoNotDeadlock:
         hold the high id and wait for the low one while the merge held the low
         id and waited for the high one.
         """
-        from memory_vault.services.graph import merge_entities
+        from memory_vault.services.graph import _merge_in_one_transaction
         from tests.test_graph_lock_order import HIGH, LOW
 
         a_id = await ensure_space("wm-a")
@@ -542,7 +542,9 @@ class TestWriterAndMergeDoNotDeadlock:
             write_graph_for_chunk(chunk_id, a_id, [_ent("Alpha"), _ent("Beta", 10)], [])
         )
         await _wait_until_blocked(scene, 1)
-        merger = scene.start(merge_entities(LOW, HIGH))
+        # Below the queue inside the process, so that the merge meets the write
+        # at the database, as a merge in another process would.
+        merger = scene.start(_merge_in_one_transaction(LOW, HIGH))
         await _wait_until_blocked(scene, 2)
         await scene.release()
         outcome = await _run_all(writer, merger)
@@ -628,8 +630,10 @@ class TestTwoExtractionsOfOneMemory:
         entities = [_ent("Alpha"), _ent("Beta", 10)]
 
         await scene.hold("SELECT id FROM chunks WHERE id = %s FOR NO KEY UPDATE", (chunk_id,))
-        w1 = scene.start(write_graph_for_chunk(chunk_id, space_id, entities, []))
-        w2 = scene.start(write_graph_for_chunk(chunk_id, space_id, entities, []))
+        # `_write_once` skips the queue inside the process: both meet at the
+        # database, as writes in two processes would.
+        w1 = scene.start(_write_once(chunk_id, space_id, entities, []))
+        w2 = scene.start(_write_once(chunk_id, space_id, entities, []))
         await _wait_until_blocked(scene, 2)
         await scene.release()
         await _run_all(w1, w2)
@@ -638,54 +642,38 @@ class TestTwoExtractionsOfOneMemory:
 
 
 class TestADeadlockBetweenWritersIsRetried:
-    async def test_three_writers_with_new_names_a_and_x_all_keep_their_links(
-        self, monkeypatch, caplog
-    ):
+    async def test_a_deadlock_with_a_session_outside_the_order_is_retried(self, scene, caplog):
         """
-        W1 looks for existing entities and finds none. Another session commits
-        Xray. W3 looks and locks Xray as existing. W1 inserts Alpha and waits
-        for Xray, W3 inserts Alpha and waits for W1. Postgres ends one of them;
-        the write is tried again and both memories keep their links.
+        Two graph writes in one space take turns. This deadlock is forced with
+        a session that is not part of the lock order: it holds an entity the write needs, and then asks
+        for the space row the write holds. Postgres ends the write (it has been
+        waiting longest), and the whole write runs again and keeps its links.
         """
-        from memory_vault.extraction import graph_writer
+        space_id = await ensure_space("rt-outside")
+        chunk_id = await _chunk_in(space_id)
+        existing = await _entity(space_id, "Xray")
 
-        space_id = await ensure_space("rt-three")
-        c1 = await _chunk_in(space_id, "one")
-        c3 = await _chunk_in(space_id, "three")
-        entities = [_ent("Alpha"), _ent("Xray", 10)]
-
-        original = graph_writer._lock_existing_entities
-        gates = [(asyncio.Event(), asyncio.Event()), (asyncio.Event(), asyncio.Event())]
-        calls: list[int] = []
-
-        async def paused_after_the_lookup(conn, sid, ordered):
-            await original(conn, sid, ordered)
-            n = len(calls)
-            calls.append(n)
-            if n < 2:  # only the first try of each of the first two writers
-                reached, go = gates[n]
-                reached.set()
-                await go.wait()
-
-        monkeypatch.setattr(graph_writer, "_lock_existing_entities", paused_after_the_lookup)
-
-        with caplog.at_level(logging.ERROR):
-            w1 = asyncio.create_task(write_graph_for_chunk(c1, space_id, entities, []))
-            await asyncio.wait_for(gates[0][0].wait(), 20)
-            await execute_query(
-                "INSERT INTO entities (name, type, space_id) VALUES ('Xray', 'Tool', %s)",
-                (space_id,),
-                commit=True,
+        await scene.hold("SELECT id FROM entities WHERE id = %s FOR UPDATE", (existing,))
+        with caplog.at_level(logging.WARNING):
+            writer = scene.start(
+                write_graph_for_chunk(chunk_id, space_id, [_ent("Alpha"), _ent("Xray", 10)], [])
             )
-            w3 = asyncio.create_task(write_graph_for_chunk(c3, space_id, entities, []))
-            await asyncio.wait_for(gates[1][0].wait(), 20)
-            gates[0][1].set()  # W1 inserts Alpha and waits for Xray, held by W3
-            await _wait_for_lock_waiters(1)
-            gates[1][1].set()  # W3 inserts Alpha and waits for W1
-            await asyncio.wait_for(asyncio.gather(w1, w3), 60)
+            await _wait_until_blocked(scene, 1)  # the write waits for Xray
+            asker = scene.start(
+                scene._conn.execute(
+                    "SELECT id FROM memory_spaces WHERE id = %s FOR UPDATE", (space_id,)
+                )
+            )
+            await asyncio.wait_for(asker, 30)  # given the row once the write is ended
+            await scene.release()
+            await asyncio.wait_for(writer, 30)
 
+        assert any(
+            "Deadlock in the graph write" in r.getMessage() and "trying again" in r.getMessage()
+            for r in caplog.records
+        )
         _no_failure_logged(caplog)
-        assert (await _mentions(c1), await _mentions(c3)) == (2, 2)
+        assert await _mentions(chunk_id) == 2
 
     @pytest.fixture
     def raising(self, monkeypatch):

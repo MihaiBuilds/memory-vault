@@ -153,14 +153,17 @@ async def delete_space(name: str) -> None:
 
     Lock order, shared with every path that writes graph rows (written down in
     `extraction.graph_writer`): the space row first, then entity rows. This
-    delete takes the space row FOR UPDATE; a graph write takes it FOR KEY
-    SHARE before touching any entity. The two conflict, so a write that is
-    under way finishes before the count runs and the count sees its mentions,
-    and a write that starts later waits for this delete and then finds no
-    space. Without that, a write that updates an existing entity touches no
-    space row, could commit its mention after the count, and the cascade would
-    delete the mention. The cascade also locks the entity rows it removes in no
-    fixed order, so without a common first lock it could deadlock with a writer.
+    delete takes the space row FOR UPDATE; a graph write, an entity merge and a
+    purge take it FOR NO KEY UPDATE before touching any entity. The two
+    conflict, so one that is under way finishes before the count runs and the
+    count sees its mentions, and one that starts later waits for this delete
+    and then finds no space (or, for a merge, no entity). Without that, a write
+    that updates an existing entity touches no space row, could commit its
+    mention after the count, and the cascade would delete the mention. The
+    cascade also locks the entity rows it removes in no fixed order, so without
+    a common first lock it could deadlock with them. Storing a memory or moving
+    one into the space only needs the row FOR KEY SHARE (a foreign-key check),
+    which does not conflict with FOR NO KEY UPDATE, so neither waits for them.
     """
     if name in RESERVED_SPACE_NAMES:
         raise SpaceReserved(f"Space name is reserved: {name}")
@@ -220,9 +223,13 @@ async def move_chunk(chunk_id: str, target_space: str) -> dict[str, Any]:
 
     Lock order (written down in `extraction.graph_writer`): this takes the
     chunk row FOR NO KEY UPDATE first, then the target space row (the
-    foreign-key check of the update), then mention and relationship rows. It
-    never locks an entity row, so it cannot wait for one the delete's cascade
-    holds while holding something the delete needs. The lock does two things.
+    foreign-key check of the update, FOR KEY SHARE), then mention and
+    relationship rows. It never locks an entity row, so it cannot wait for one
+    the delete's cascade holds while holding something the delete needs, and
+    it does not wait for a graph write, a merge or a purge holding the space
+    row FOR NO KEY UPDATE: the only thing it can wait for on a space row is a
+    delete. It does not take turns with a merge over mention rows, which both
+    update or delete in orders of their own. The lock does two things.
     A second move of the same memory waits for the first, then finds the memory
     already in the target and does nothing, so its links are not doubled. And a
     graph write for the memory, which holds the same row the same way, either

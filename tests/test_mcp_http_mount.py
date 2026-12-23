@@ -282,7 +282,8 @@ class TestTheAuthFlagDoesNotReachIt:
         monkeypatch.setenv("API_AUTH_ENABLED", "false")
         app = app_module.create_app()
 
-        async with await _client(app) as client:
+        # With login off the REST API answers to loopback names only.
+        async with await _client(app, _LOCAL) as client:
             rest = await client.get("/api/spaces")
             mcp = await client.get(f"{MCP_MOUNT_PATH}/sse")
 

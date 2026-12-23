@@ -11,7 +11,8 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from memory_vault.models.db import get_pool
+from memory_vault.models.db import fetch_one, get_pool
+from memory_vault.services.graph_turns import graph_turn
 
 logger = logging.getLogger(__name__)
 
@@ -61,23 +62,38 @@ async def merge_entities(winner_id: UUID | str, loser_id: UUID | str) -> dict[st
     if winner_id == loser_id:
         raise SameEntityMerge("An entity cannot be merged into itself.")
 
+    # Wait for the turn in this process before asking the pool for a connection
+    # (see services/graph_turns.py). An entity never changes space, so reading
+    # its space here, outside the transaction, is safe. A winner that does not
+    # exist has no space to wait for; the merge reports it below.
+    row = await fetch_one("SELECT space_id FROM entities WHERE id = %s", (winner_id,))
+    if row is None:
+        return await _merge_in_one_transaction(winner_id, loser_id)
+    async with graph_turn(int(row["space_id"])):
+        return await _merge_in_one_transaction(winner_id, loser_id)
+
+
+async def _merge_in_one_transaction(winner_id: str, loser_id: str) -> dict[str, Any]:
+    """The merge itself, in one transaction. See `merge_entities`."""
     pool = await get_pool()
     async with pool.connection() as conn:
         async with conn.transaction():
             # The space row first, then the entity rows: the lock order shared
-            # with the graph writer and `delete_space` (see
-            # extraction/graph_writer.py). A merge of two entities that nothing
-            # else uses could otherwise deadlock with a space delete whose
-            # cascade visits the same two rows in the opposite order. An
-            # entity never changes space, so reading it before the lock is
-            # safe. Only the winner's space is locked: if the loser is in
-            # another space the merge is refused below before anything is
-            # written, so it needs no lock.
+            # with the graph writer, the purge and `delete_space` (see
+            # extraction/graph_writer.py). FOR NO KEY UPDATE makes a merge, a
+            # graph write and a purge in one space take turns, so they never
+            # hold entity rows of the space at the same time; another space
+            # does not wait. A space delete, whose cascade visits the same rows
+            # in an order of its own, is always before or after it. An entity
+            # never changes space, so reading it before the lock is safe. Only
+            # the winner's space is locked: if the loser is in another space
+            # the merge is refused below before anything is written, so it
+            # needs no lock.
             cur = await conn.execute("SELECT space_id FROM entities WHERE id = %s", (winner_id,))
             first = await cur.fetchone()
             if first is not None:
                 await conn.execute(
-                    "SELECT id FROM memory_spaces WHERE id = %s FOR KEY SHARE",
+                    "SELECT id FROM memory_spaces WHERE id = %s FOR NO KEY UPDATE",
                     (first["space_id"],),
                 )
 
