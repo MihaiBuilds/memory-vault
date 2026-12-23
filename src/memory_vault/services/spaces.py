@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 # Mirrors the constraint on SpaceCreateRequest.name. Kept as a compiled pattern
 # here because auto-creation happens below the request-schema layer, where
 # pydantic has already validated the explicit-create path but not this one.
+# Always applied with `fullmatch`: `$` also matches before a final line break.
 SPACE_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 SPACE_NAME_MAX_LENGTH = 64
 
@@ -60,7 +61,7 @@ def validate_space_name(name: str) -> None:
         )
     if name in RESERVED_SPACE_NAMES:
         raise InvalidSpaceName(f"Space name is reserved: {name}")
-    if not SPACE_NAME_PATTERN.match(name):
+    if not SPACE_NAME_PATTERN.fullmatch(name):
         raise InvalidSpaceName(
             "Space name must use lowercase letters, digits, and hyphens, "
             f"and start with a letter or digit: {name}"

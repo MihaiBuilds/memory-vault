@@ -12,6 +12,11 @@ from psycopg.conninfo import make_conninfo
 
 load_dotenv()
 
+# The longest search query, in characters. REST (`SearchRequest`) and MCP
+# `recall` both use this one value. It lives here, not in the API package, so
+# the MCP server can read it without loading the API.
+QUERY_MAX_LENGTH = 8_000
+
 
 class InvalidSetting(ValueError):
     """A setting was present but could not be read as the type it needs to be."""

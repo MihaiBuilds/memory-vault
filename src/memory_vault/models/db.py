@@ -5,16 +5,102 @@ Uses psycopg 3 (async) with a connection pool. All queries go through
 helper functions that handle cursor management and error logging.
 """
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
 
+import psycopg
 from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool
+from psycopg_pool import AsyncConnectionPool, PoolClosed, PoolTimeout
 
 from memory_vault.config import settings
 
 logger = logging.getLogger(__name__)
+
+# How long a pool keeps trying to replace one lost connection before it gives
+# up on that attempt. The default is five minutes, with a wait that doubles
+# after each failure, so a pool that lost its database can sit idle for tens of
+# seconds after the database is back. A short limit ends an attempt early, and
+# the next request that waits for a connection starts a new one at once.
+RECONNECT_TIMEOUT_SECONDS = 5.0
+
+# Length of each short wait the pool's helper makes while any client waits for
+# a connection. Each one starts a new attempt when the pool has given up.
+WAIT_SLICE_SECONDS = 1.0
+
+
+class _CountingPool(AsyncConnectionPool):
+    """A pool that knows how many of its connections are in use right now.
+
+    Uses only the public `getconn` and `putconn`, which `connection()` calls.
+    Pool statistics cannot tell a connection in use from one that is still
+    being made, and the health check has to tell a busy pool from one that
+    lost its database.
+    """
+
+    in_use = 0
+
+    _waiting_clients = 0
+    _nudger: asyncio.Task | None = None
+
+    async def getconn(self, timeout: float | None = None):
+        """Get a connection; while any client waits, keep new attempts coming.
+
+        A pool gives up on replacing a lost connection after
+        `RECONNECT_TIMEOUT_SECONDS` and then starts nothing by itself. Only a
+        client that begins to wait starts a new attempt, so a client already
+        waiting would wait for nothing. While at least one client waits, a
+        helper task therefore begins a short wait of its own again and again
+        (see `_nudge`). Real clients keep their single wait, so their order and
+        their own timeout are the pool's, unchanged.
+        """
+        self._waiting_clients += 1
+        if self._nudger is None or self._nudger.done():
+            self._nudger = asyncio.create_task(self._nudge(), name="pool-reconnect-nudge")
+        try:
+            conn = await super().getconn(timeout)
+        finally:
+            self._waiting_clients -= 1
+        self.in_use += 1
+        return conn
+
+    async def _nudge(self) -> None:
+        """Wait for a connection in short slices while clients wait.
+
+        It sleeps one slice first, so a request that gets its connection at
+        once costs the pool nothing. After that, each new wait makes the pool
+        start a connection attempt when it has none running. A client that
+        arrives after the helper stands behind it in the queue, so a
+        connection can pass through the helper; it hands it straight back.
+        An unexpected error is logged and the loop goes on after a pause, so
+        waiting clients are never left with nobody trying, and never with a
+        busy loop.
+        """
+        await asyncio.sleep(WAIT_SLICE_SECONDS)
+        while self._waiting_clients > 0:
+            try:
+                conn = await super().getconn(WAIT_SLICE_SECONDS)
+                await super().putconn(conn)
+            except PoolTimeout:
+                continue
+            except PoolClosed:
+                return
+            except Exception:
+                logger.warning("pool reconnect helper failed, trying again", exc_info=True)
+                await asyncio.sleep(WAIT_SLICE_SECONDS)
+
+    async def close(self, *args, **kwargs) -> None:
+        nudger, self._nudger = self._nudger, None
+        if nudger is not None and not nudger.done():
+            nudger.cancel()
+            await asyncio.gather(nudger, return_exceptions=True)
+        await super().close(*args, **kwargs)
+
+    async def putconn(self, conn) -> None:
+        self.in_use -= 1
+        await super().putconn(conn)
+
 
 _pool: AsyncConnectionPool | None = None
 
@@ -49,8 +135,9 @@ async def init_pool(
     if _pool is not None:
         return _pool
 
-    pool = AsyncConnectionPool(
+    pool = _CountingPool(
         conninfo=conninfo or settings.database_url,
+        reconnect_timeout=RECONNECT_TIMEOUT_SECONDS,
         min_size=min_size,
         max_size=max_size,
         open=False,
@@ -264,11 +351,47 @@ async def has_column(table: str, column: str) -> bool:
     return row is not None
 
 
+# How long the health check waits, in two steps, so that it answers within five
+# seconds. First for a connection from the pool, as a normal request would get
+# one. When none comes in that time, the pool is either really busy (every
+# connection checked out) or it cannot give a connection (the database is down,
+# or the pool has not reconnected yet). Only the first is "ok".
+HEALTH_POOL_WAIT_SECONDS = 3.0
+HEALTH_PROBE_SECONDS = 1.5
+
+
+async def _probe_database(pool: AsyncConnectionPool) -> None:
+    """Connect to the database directly, outside the pool, and run one query.
+
+    Raises when the database does not answer in `HEALTH_PROBE_SECONDS`.
+    """
+
+    async def _connect_and_ask() -> None:
+        conn = await psycopg.AsyncConnection.connect(
+            pool.conninfo,
+            connect_timeout=max(1, int(HEALTH_PROBE_SECONDS)),
+            autocommit=True,
+        )
+        try:
+            await conn.execute("SELECT 1")
+        finally:
+            await conn.close()
+
+    await asyncio.wait_for(_connect_and_ask(), timeout=HEALTH_PROBE_SECONDS)
+
+
 async def health_check() -> dict[str, Any]:
-    """Run a lightweight check and return pool + server status."""
+    """Run a lightweight check and return pool + server status.
+
+    "Healthy" means a normal request sent now would get a connection: at once,
+    or after waiting its turn because every connection is really in use (then
+    `busy` is set, and a direct connection confirms the database answers).
+    A pool that has no connection to give while some of its connections are not
+    in use is still reconnecting, or its database is down: "unhealthy".
+    """
     pool = await get_pool()
     try:
-        async with pool.connection() as conn:
+        async with pool.connection(timeout=HEALTH_POOL_WAIT_SECONDS) as conn:
             row = await conn.execute("SELECT version(), now() AS server_time")
             result = await row.fetchone()
             return {
@@ -277,6 +400,20 @@ async def health_check() -> dict[str, Any]:
                 "server_time": str(result["server_time"]),  # type: ignore[index]
                 "pool_size": pool.get_stats()["pool_size"],
             }
+    except PoolTimeout as e:
+        in_use = getattr(pool, "in_use", 0)
+        if in_use < pool.max_size:
+            logger.error(
+                "Health check failed: %s (%d of %d connections in use)", e, in_use, pool.max_size
+            )
+            return {"status": "unhealthy", "error": str(e)}
+        try:
+            await _probe_database(pool)
+        except Exception as probe_error:
+            logger.error("Health check failed: %s; direct connection: %s", e, probe_error)
+            return {"status": "unhealthy", "error": str(probe_error) or str(e)}
+        logger.info("Health check: no free pool connection, but the database answers (busy)")
+        return {"status": "healthy", "busy": True, "pool_size": pool.get_stats()["pool_size"]}
     except Exception as e:
         logger.error("Health check failed: %s", e)
         return {"status": "unhealthy", "error": str(e)}
