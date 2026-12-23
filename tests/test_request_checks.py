@@ -84,7 +84,7 @@ def _headers(body: Body, framing: str, content_type: str, token: str | None) -> 
 
 UPLOAD_TYPE = f"multipart/form-data; boundary={_BOUNDARY}"
 ROUTES = {
-    "file": ("/api/ingest/file", UPLOAD_TYPE, lambda n: upload_body(n)),
+    "file": ("/api/ingest/file", UPLOAD_TYPE, upload_body),
     "search": ("/api/search", "application/json", json_body),
 }
 
