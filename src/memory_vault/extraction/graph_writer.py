@@ -68,6 +68,24 @@ logger = logging.getLogger(__name__)
 # for a chunk row, so there is no cycle.
 
 
+async def _lock_existing_entities(conn, space_id: int, ordered: list[Entity]) -> None:
+    """Lock the entities named in `ordered` that already exist, in id order.
+
+    The order `merge_entities` uses. One statement, so the locks are taken in
+    the order of its ORDER BY.
+    """
+    await conn.execute(
+        """SELECT e.id FROM entities e
+           WHERE e.space_id = %s
+             AND (lower(e.name), e.type) IN (
+                 SELECT lower(k.n), k.t
+                 FROM unnest(%s::text[], %s::text[]) AS k(n, t))
+           ORDER BY e.id
+           FOR NO KEY UPDATE""",
+        (space_id, [e.name for e in ordered], [e.type for e in ordered]),
+    )
+
+
 async def write_graph_for_chunk(
     chunk_id: str,
     space_id: int,
@@ -136,16 +154,7 @@ async def write_graph_for_chunk(
                 # 1a. Lock the entities that already exist, in id order, the
                 #     order `merge_entities` uses.
                 ordered = sorted(entities, key=lambda e: (e.name.lower(), e.type))
-                await conn.execute(
-                    """SELECT e.id FROM entities e
-                       WHERE e.space_id = %s
-                         AND (lower(e.name), e.type) IN (
-                             SELECT lower(k.n), k.t
-                             FROM unnest(%s::text[], %s::text[]) AS k(n, t))
-                       ORDER BY e.id
-                       FOR NO KEY UPDATE""",
-                    (space_id, [e.name for e in ordered], [e.type for e in ordered]),
-                )
+                await _lock_existing_entities(conn, space_id, ordered)
 
                 # 1b. Upsert every entity in a fixed order, collecting id by
                 #     (lower(name), type). The sort is stable, so for names
