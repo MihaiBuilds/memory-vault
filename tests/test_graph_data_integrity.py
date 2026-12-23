@@ -1,7 +1,7 @@
 """
 Graph writes, moves and paging keep data whole.
 
-Regression tests for six faults found in review:
+Regression tests for six faults:
 
 - two graph writes that name the same entities in a different order deadlocked
   and one memory silently ended with no graph links;
@@ -97,7 +97,7 @@ def _no_failure_logged(caplog) -> None:
 
 
 # ---------------------------------------------------------------------------
-# F1: entity order
+# Entity order
 # ---------------------------------------------------------------------------
 
 
@@ -152,7 +152,7 @@ class TestWritersWithOppositeEntityOrder:
 
 
 # ---------------------------------------------------------------------------
-# F2: move onto a duplicate
+# Move onto a duplicate
 # ---------------------------------------------------------------------------
 
 
@@ -239,7 +239,7 @@ class TestMoveOntoTheSameText:
 
 
 # ---------------------------------------------------------------------------
-# F3: self-edge
+# Self-edge
 # ---------------------------------------------------------------------------
 
 
@@ -309,7 +309,7 @@ class TestNoEdgeFromAnEntityToItself:
 
 
 # ---------------------------------------------------------------------------
-# F4: two moves of one memory
+# Two moves of one memory
 # ---------------------------------------------------------------------------
 
 
@@ -342,7 +342,7 @@ class TestConcurrentMoves:
 
 
 # ---------------------------------------------------------------------------
-# H1: paging
+# Paging
 # ---------------------------------------------------------------------------
 
 
