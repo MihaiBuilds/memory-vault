@@ -220,6 +220,18 @@ class TestMoveOntoTheSameText:
         assert r.status_code == 409, r.text
         assert await _space_of(ids[0]) == "dup-fb"
 
+    async def test_a_refused_move_logs_the_id_as_the_database_has_it(self, caplog):
+        in_b, _ = await self._two_copies("Grace Hopper met Alan Turing in Paris.")
+
+        with caplog.at_level(logging.INFO, logger="memory_vault.services.spaces"):
+            with pytest.raises(spaces.DuplicateInSpace):
+                await move_chunk(in_b.upper(), "dup-a")
+
+        refused = [r.getMessage() for r in caplog.records if "refused" in r.getMessage()]
+        assert len(refused) == 1
+        assert in_b in refused[0]
+        assert in_b.upper() not in refused[0]
+
     async def test_the_service_raises_a_named_error(self):
         in_b, _ = await self._two_copies("Grace Hopper met Alan Turing in Paris.")
         with pytest.raises(spaces.DuplicateInSpace):

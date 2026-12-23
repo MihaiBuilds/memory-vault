@@ -287,7 +287,7 @@ async def move_chunk(chunk_id: str, target_space: str) -> dict[str, Any]:
         # The unique indexes on (space, text hash) and on a file's identity.
         # The database's own message names an index and carries the hash, and
         # goes no further than the log.
-        logger.info("Move of chunk %s refused: %s", chunk_id, e.diag.constraint_name)
+        logger.info("Move of chunk %s refused: %s", str(chunk["id"]), e.diag.constraint_name)
         raise DuplicateInSpace(f"This text already exists in space {target_space}") from e
 
     if not moved:
