@@ -17,7 +17,7 @@ from memory_vault.api.schemas import (
     ForgetResponse,
 )
 from memory_vault.models.db import execute_query, fetch_all, fetch_one
-from memory_vault.services.spaces import ChunkNotFound, SpaceNotFound, move_chunk
+from memory_vault.services.spaces import ChunkNotFound, DuplicateInSpace, SpaceNotFound, move_chunk
 
 router = APIRouter(prefix="/api", tags=["chunks"], dependencies=[Depends(require_token)])
 
@@ -200,6 +200,8 @@ async def move_chunk_endpoint(chunk_id: UUID, req: ChunkMoveRequest) -> ChunkMov
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     except SpaceNotFound as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except DuplicateInSpace as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
 
     message = (
         f"Memory moved from '{result['from_space']}' to '{result['to_space']}'."

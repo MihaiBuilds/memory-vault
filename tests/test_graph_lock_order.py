@@ -190,7 +190,6 @@ class TestANewMentionIsNotLost:
         then removed the entity and the mention the writer had just committed.
         """
         a_id = await _space("lk-new-a")
-        b_id = await _space("lk-new-b")
         entity_id = await _entity(a_id, "Widget")
         chunk_id = await _chunk(a_id)
 
@@ -228,7 +227,6 @@ class TestWriterAndDeleteDoNotDeadlock:
         so that the writer is queued on it before the delete starts.
         """
         a_id = await _space("lk-c1-a")
-        b_id = await _space("lk-c1-b")
         old = await _entity(a_id, "Alpha")
         chunk_id = await _chunk(a_id)
 
@@ -270,7 +268,6 @@ class TestWriterAndDeleteDoNotDeadlock:
         is not sorted.
         """
         a_id = await _space("lk-c2-a")
-        b_id = await _space("lk-c2-b")
         second = await _entity(a_id, "Beta")  # first in the table
         first = await _entity(a_id, "Alpha")
         chunk_id = await _chunk(a_id)
@@ -350,7 +347,6 @@ class TestWritersDoNotWaitForEachOther:
         queue behind one another.
         """
         a_id = await _space("lk-ww-a")
-        b_id = await _space("lk-ww-b")
         chunk_id = await _chunk(a_id)
 
         await scene.hold("SELECT id FROM memory_spaces WHERE id = %s FOR KEY SHARE", (a_id,))
@@ -488,7 +484,6 @@ class TestTheWriterRunsAsTheApplicationRole:
         role, password = app_role
 
         a_id = await _space("lk-role-a")
-        b_id = await _space("lk-role-b")
         chunk_id = await _chunk(a_id)
 
         conninfo = psycopg.conninfo.make_conninfo(

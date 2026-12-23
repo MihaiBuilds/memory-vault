@@ -10,6 +10,8 @@ import logging
 import re
 from typing import Any
 
+import psycopg.errors
+
 from memory_vault.models.db import execute_returning, fetch_one, get_pool
 
 logger = logging.getLogger(__name__)
@@ -96,6 +98,10 @@ class ChunkNotFound(LookupError):
 
 class SpaceNotFound(LookupError):
     """No space with the given name."""
+
+
+class DuplicateInSpace(ValueError):
+    """The target space already holds this text, live or forgotten."""
 
 
 class SpaceNotEmpty(ValueError):
@@ -208,12 +214,22 @@ async def move_chunk(chunk_id: str, target_space: str) -> dict[str, Any]:
     target space. Entities left with no live mentions fall out of the graph
     views on their own.
 
-    Lock order: this takes the chunk row, then the target space row (the
+    Raises `DuplicateInSpace` when the target space already holds the same
+    text, or the same part of the same file. A forgotten copy counts, because
+    the unique indexes do. Nothing changes in that case.
+
+    Lock order (written down in `extraction.graph_writer`): this takes the
+    chunk row FOR NO KEY UPDATE first, then the target space row (the
     foreign-key check of the update), then mention and relationship rows. It
     never locks an entity row, so it cannot wait for one the delete's cascade
-    holds while holding something the delete needs. The extraction afterwards
-    is an ordinary graph write and takes the space row first. If the target
-    space is deleted in between, the update fails its foreign key, as before.
+    holds while holding something the delete needs. The lock does two things.
+    A second move of the same memory waits for the first, then finds the memory
+    already in the target and does nothing, so its links are not doubled. And a
+    graph write for the memory, which holds the same row FOR SHARE, either
+    finishes before the move changes the space, or finds the memory gone from
+    its space and writes nothing. The extraction after the move is an ordinary
+    graph write and takes the space row first. If the target space is deleted
+    in between, the update fails its foreign key, as before.
     """
     from memory_vault.services.ingestion import _run_extraction
 
@@ -239,15 +255,48 @@ async def move_chunk(chunk_id: str, target_space: str) -> dict[str, Any]:
             "moved": False,
         }
 
+    moved = True
     pool = await get_pool()
-    async with pool.connection() as conn:
-        async with conn.transaction():
-            await conn.execute(
-                "UPDATE chunks SET space_id = %s, updated_at = now() WHERE id = %s",
-                (target_id, chunk_id),
-            )
-            await conn.execute("DELETE FROM entity_mentions WHERE chunk_id = %s", (chunk_id,))
-            await conn.execute("DELETE FROM relationships WHERE chunk_id = %s", (chunk_id,))
+    try:
+        async with pool.connection() as conn:
+            async with conn.transaction():
+                # Lock the row and look at its space again: the read above
+                # took no lock, so another move may have got here first. No
+                # join here: after waiting for that move, the join would be
+                # checked against the old space and the row would vanish.
+                cur = await conn.execute(
+                    "SELECT space_id FROM chunks WHERE id = %s FOR NO KEY UPDATE",
+                    (chunk_id,),
+                )
+                locked = await cur.fetchone()
+                if locked is None:
+                    raise ChunkNotFound(f"Chunk not found: {chunk_id}")
+                if int(locked["space_id"]) == target_id:
+                    moved = False
+                    source_space = target_space
+                else:
+                    await conn.execute(
+                        "UPDATE chunks SET space_id = %s, updated_at = now() WHERE id = %s",
+                        (target_id, chunk_id),
+                    )
+                    await conn.execute(
+                        "DELETE FROM entity_mentions WHERE chunk_id = %s", (chunk_id,)
+                    )
+                    await conn.execute("DELETE FROM relationships WHERE chunk_id = %s", (chunk_id,))
+    except psycopg.errors.UniqueViolation as e:
+        # The unique indexes on (space, text hash) and on a file's identity.
+        # The database's own message names an index and carries the hash, and
+        # goes no further than the log.
+        logger.info("Move of chunk %s refused: %s", chunk_id, e.diag.constraint_name)
+        raise DuplicateInSpace(f"This text already exists in space {target_space}") from e
+
+    if not moved:
+        return {
+            "chunk_id": str(chunk["id"]),
+            "from_space": source_space,
+            "to_space": target_space,
+            "moved": False,
+        }
 
     # Outside the transaction: extraction is best-effort and must not undo a
     # move that has already succeeded.

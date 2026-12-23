@@ -64,6 +64,7 @@ from memory_vault.services.search import (  # noqa: E402
 )
 from memory_vault.services.spaces import (  # noqa: E402
     ChunkNotFound,
+    DuplicateInSpace,
     SpaceNotFound,
     move_chunk,
 )
@@ -637,6 +638,8 @@ async def move_memory(chunk_id: str, target_space: str) -> str:
                 "error": f"Unknown space '{target_space}'. Available: {names}",
             }
         )
+    except DuplicateInSpace as e:
+        return _dumps({"success": False, "error": str(e)})
     except Exception as e:
         logger.exception("move_memory failed")
         return _dumps({"success": False, "error": str(e)})
