@@ -84,10 +84,13 @@ async def list_chunks(
         params.append(entity_id)
 
     where_sql = "WHERE " + " AND ".join(where) if where else ""
+    # `id` last: a file import inserts all its parts in one transaction, so they
+    # share one timestamp, and without a tie-breaker the database may order
+    # them differently for each page, repeating some memories and skipping others.
     order_sql = (
-        "ORDER BY c.created_at DESC"
+        "ORDER BY c.created_at DESC, c.id DESC"
         if sort == "recent"
-        else "ORDER BY c.importance DESC, c.created_at DESC"
+        else "ORDER BY c.importance DESC, c.created_at DESC, c.id DESC"
     )
 
     # nosec B608 — `where_sql` is composed from a closed list of literal
