@@ -82,7 +82,7 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 
 # Start Postgres only (the app runs locally for fast iteration)
-docker compose up -d db
+docker compose up -d --wait db
 
 memory-vault migrate
 memory-vault status   # sanity check

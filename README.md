@@ -303,7 +303,7 @@ If you're running Memory Vault via Docker, use `DB_HOST: "127.0.0.1"`. The bundl
 **The `memory-vault-mcp` image.** Run the image on the compose project's network and point it at the database service by name. Replace `memory-vault` in `memory-vault_default` with your compose project name (by default, the folder's name; `docker compose ls` shows it):
 
 ```bash
-docker run --rm -i --network memory-vault_default -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME=memory_vault -e DB_USER=memory_vault -e DB_PASSWORD=memory_vault ghcr.io/mihaibuilds/memory-vault-mcp:1.8.1
+docker run --rm -i --network memory-vault_default -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME=memory_vault -e DB_USER=memory_vault -e DB_PASSWORD=memory_vault ghcr.io/mihaibuilds/memory-vault-mcp:1.8.2
 ```
 
 As an MCP client setting, the same command is `"command": "docker"` with those words after `docker` as `"args"`. This form does not use the published port, so it does not depend on how your Docker handles `host.docker.internal`. The registry listing mentions that name for a database on the host. It reaches the loopback port above on Docker Desktop (checked on macOS); on Linux it does not reach the database, with or without `--add-host=host.docker.internal:host-gateway`: without it the name does not resolve, and with it the name points at an address the published port does not listen on, so the connection is refused. Use the compose-network form there.
@@ -494,6 +494,8 @@ Memory Vault uses **LM Studio** as the local LLM provider in v1.0.
 2. Load a **non-thinking** model — Qwen2.5 (7B+), Llama 3 (8B+), or similar. Avoid Qwen3, DeepSeek-R1, and o1-style reasoning models — they emit chain-of-thought into the answer and break the RAG flow.
 3. Start the local server (LM Studio → Developer tab → Start Server). Default address: `http://localhost:1234`.
 4. Open the Memory Vault dashboard → **Chat** page → **Settings** → confirm the Local LLM URL points at your LM Studio instance. The model is auto-detected. **New chat** clears the conversation.
+
+**With Docker:** inside the container, `localhost` is the container itself, so the default `http://localhost:1234` gives "Cannot connect to local LLM". In **Settings**, enter `http://host.docker.internal:1234` instead. LM Studio's "Serve on Local Network" can stay off. This was tested with Docker Desktop on macOS only; on other systems the address or the LM Studio setting may differ.
 
 That's it. Ask a question; the dashboard retrieves relevant chunks, sends them with your question to LM Studio, and streams the answer back.
 
