@@ -262,7 +262,8 @@ class TestWhichRequestsNeedATokenFirst:
         assert with_body.status == 401 and with_body.pulled == 0
         assert chunked.status == 401 and chunked.pulled == 0
         assert no_body.status == 204
-        assert reached == ["GET"]
+        # The transport is asked to refuse the two with a body, and sees no body.
+        assert reached == ["POST", "POST", "GET"]
 
     async def test_a_websocket_or_startup_message_passes_through(self):
         seen: list[str] = []
@@ -371,3 +372,68 @@ class TestAnOverrunIsLoggedByType:
         text = " ".join(r.getMessage() for r in caplog.records)
         assert "ValueError" in text
         assert "secret body text" not in text
+
+
+class TestAnMcpRefusalIsAnsweredWithoutTheBody:
+    async def test_the_application_is_shown_an_empty_body_and_then_a_disconnect(self):
+        seen: list[dict] = []
+
+        async def transport(scope, receive, send):
+            seen.append(await receive())
+            seen.append(await receive())
+            await send({"type": "http.response.start", "status": 401, "headers": []})
+            await send({"type": "http.response.body", "body": b"no"})
+
+        guard = RequestGuard(transport, requests_per_minute=1000)
+
+        wire = await _run(guard, "/api/mcp/http", [(b"content-length", b"5")], [b"hello"])
+
+        assert wire.status == 401 and wire.pulled == 0
+        assert seen == [
+            {"type": "http.request", "body": b"", "more_body": False},
+            {"type": "http.disconnect"},
+        ]
+        assert (b"connection", b"close") in wire.sent[0]["headers"]
+
+    @pytest.mark.parametrize("status", [200, 202, 204, 307])
+    async def test_an_answer_below_400_is_replaced_by_a_401(self, status):
+        async def lenient(scope, receive, send):
+            await send({"type": "http.response.start", "status": status, "headers": []})
+            await send({"type": "http.response.body", "body": b"hello"})
+
+        guard = RequestGuard(lenient, requests_per_minute=1000)
+
+        wire = await _run(guard, "/api/mcp/http", [(b"content-length", b"5")], [b"hello"])
+
+        assert wire.status == 401
+        assert wire.pulled == 0
+        assert [m["type"] for m in wire.sent] == ["http.response.start", "http.response.body"]
+
+    async def test_an_application_that_fails_or_says_nothing_is_a_401(self):
+        async def broken(scope, receive, send):
+            raise RuntimeError("no")
+
+        async def silent(scope, receive, send):
+            return None
+
+        for app in (broken, silent):
+            guard = RequestGuard(app, requests_per_minute=1000)
+            wire = await _run(guard, "/api/mcp/http", [(b"content-length", b"5")], [b"hello"])
+            assert wire.status == 401
+            assert wire.pulled == 0
+
+    async def test_a_valid_token_reaches_the_application_with_its_real_body(self):
+        token = await create_token("mcp-valid")
+        got = []
+
+        async def transport(scope, receive, send):
+            got.append(await receive())
+            await send({"type": "http.response.start", "status": 202, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        guard = RequestGuard(transport, requests_per_minute=1000)
+
+        wire = await _run(guard, "/api/mcp/http", _headers(token, 5), [b"hello"])
+
+        assert wire.status == 202
+        assert got[0]["body"] == b"hello"

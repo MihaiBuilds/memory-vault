@@ -44,8 +44,7 @@ from memory_vault.api.deps import (
     auth_enabled,
     look_up_token,
 )
-from memory_vault.config import env_str
-from memory_vault.mcp.http_transport import _DEFAULT_PUBLIC_URL, MCP_MOUNT_PATH
+from memory_vault.mcp.http_transport import MCP_MOUNT_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -353,26 +352,50 @@ async def _respond(
     await send({"type": "http.response.body", "body": body})
 
 
-async def _respond_mcp_unauthorized(send) -> None:
-    """The 401 the MCP transport itself sends, header and body alike."""
-    from mcp.server.auth.routes import build_resource_metadata_url
-    from pydantic import AnyHttpUrl
+async def _refuse_through_the_transport(app, scope, send) -> None:
+    """Let the application answer an MCP request that has no valid token.
 
-    metadata = build_resource_metadata_url(
-        AnyHttpUrl(env_str("MCP_HTTP_PUBLIC_URL", _DEFAULT_PUBLIC_URL))
-    )
-    description = "Authentication required"
-    challenge = (
-        f'Bearer error="invalid_token", error_description="{description}", '
-        f'resource_metadata="{metadata}"'
-    )
-    await _respond(
-        send,
-        401,
-        description,
-        {"WWW-Authenticate": challenge},
-        {"error": "invalid_token", "error_description": description},
-    )
+    The transport checks the token itself and refuses first, with its own
+    status, header and body, so the answer is always the one it gives. It is
+    shown an empty body and then a disconnect: no byte of the client's body is
+    read. If a token became valid between this layer's check and the
+    transport's, the transport sees an empty body and finds nothing to do.
+    Anything that is not an error answer (below 400), a failure, or silence is
+    replaced by a 401, so the request is never let through.
+    """
+    messages = [
+        {"type": "http.request", "body": b"", "more_body": False},
+        {"type": "http.disconnect"},
+    ]
+
+    async def empty_receive():
+        return messages.pop(0) if len(messages) > 1 else messages[0]
+
+    state = {"started": False, "replaced": False}
+
+    async def refusing_send(message) -> None:
+        if state["replaced"]:
+            return
+        if message["type"] == "http.response.start":
+            if message["status"] < 400:
+                state["replaced"] = True
+                state["started"] = True
+                await _respond(send, 401, "Authentication required")
+                return
+            state["started"] = True
+            headers = [(k, v) for k, v in message.get("headers", []) if k.lower() != b"connection"]
+            headers.append((b"connection", b"close"))
+            message = {**message, "headers": headers}
+        elif not state["started"]:
+            return
+        await send(message)
+
+    try:
+        await app(scope, empty_receive, refusing_send)
+    except Exception as exc:
+        logger.warning("The MCP transport raised %s while refusing a request", type(exc).__name__)
+    if not state["started"]:
+        await _respond(send, 401, "Authentication required")
 
 
 _TOKEN_REFUSALS = {
@@ -446,7 +469,7 @@ class RequestGuard:
                 return
 
         if needs_token and not valid and _is_mcp_path(path):
-            await _respond_mcp_unauthorized(send)
+            await _refuse_through_the_transport(self.app, scope, send)
             return
 
         if needs_token and not valid:

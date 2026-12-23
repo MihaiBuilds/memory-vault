@@ -542,22 +542,59 @@ class TestLoginOnIsUnchanged:
         assert not any("login is off" in r.getMessage().lower() for r in caplog.records)
 
 
-class TestMcpRefusalsCarryTheTransportsChallenge:
-    async def test_a_post_with_a_body_gets_the_same_header_and_body_as_the_transport(
+class TestMcpRefusalsAreTheTransportsOwn:
+    """A refused MCP request with a body is answered by the transport, with no body read."""
+
+    PATHS = [("POST", "/api/mcp/http"), ("POST", "/api/mcp/messages/")]
+
+    def _app(self, monkeypatch, public_url: str | None = "https://vault.example.test"):
+        monkeypatch.setenv("MCP_HTTP_ENABLED", "true")
+        if public_url is not None:
+            monkeypatch.setenv("MCP_HTTP_PUBLIC_URL", public_url)
+        return create_app()
+
+    @pytest.mark.parametrize("presented", [None, UNKNOWN_TOKEN])
+    @pytest.mark.parametrize(("method", "path"), PATHS)
+    @pytest.mark.parametrize("framing", ["length", "chunked"])
+    async def test_the_answer_is_the_transports_and_no_body_byte_is_read(
+        self, monkeypatch, presented, method, path, framing
+    ):
+        app = self._app(monkeypatch)
+        headers = {"Authorization": f"Bearer {presented}"} if presented else {}
+        body = json_body(40 * MIB)
+
+        async with make_client(app, "http://127.0.0.1:8000") as client:
+            reference = await client.get("/api/mcp/sse", headers=headers)
+            r = await client.request(
+                method,
+                path,
+                content=body,
+                headers={**headers, **_headers(body, framing, "application/json", None)},
+            )
+
+        assert reference.status_code == r.status_code == 401
+        assert r.headers["www-authenticate"] == reference.headers["www-authenticate"]
+        assert r.json() == reference.json()
+        assert r.headers["connection"] == "close"
+        assert body.consumed == 0
+
+    async def test_a_public_address_that_is_not_a_url_does_not_turn_the_answer_into_a_500(
         self, monkeypatch
     ):
-        monkeypatch.setenv("MCP_HTTP_ENABLED", "true")
-        monkeypatch.setenv("MCP_HTTP_PUBLIC_URL", "https://vault.example.test")
+        app = self._app(monkeypatch, public_url="not a url")
+
+        async with make_client(app, "http://127.0.0.1:8000") as client:
+            r = await client.post("/api/mcp/http", content=b"{}")
+
+        assert r.status_code < 500
+
+    async def test_with_mcp_off_the_application_answers_for_itself(self, monkeypatch):
+        monkeypatch.delenv("MCP_HTTP_ENABLED", raising=False)
         app = create_app()
 
         async with make_client(app, "http://127.0.0.1:8000") as client:
-            from_transport = await client.get("/api/mcp/sse")
-            from_layer = await client.post(
-                "/api/mcp/http", content=b"{}", headers={"Content-Type": "application/json"}
-            )
+            reference = await client.get("/api/mcp/http")
+            r = await client.post("/api/mcp/http", content=b"{}")
 
-        assert from_transport.status_code == from_layer.status_code == 401
-        challenge = from_transport.headers["www-authenticate"]
-        assert "resource_metadata=" in challenge
-        assert from_layer.headers["www-authenticate"] == challenge
-        assert from_layer.json() == from_transport.json()
+        assert r.status_code == reference.status_code
+        assert r.status_code >= 400
