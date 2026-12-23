@@ -27,6 +27,15 @@ from memory_vault.services.maintenance import WARM_INDEX_SQL  # noqa: F401  (tes
 
 configure_logging()
 
+# The longest a token may live, in days (ten years): the same upper bound the
+# scheduler uses for a purge age. A larger value cannot be stored as a date
+# that every client can read.
+MAX_TOKEN_EXPIRY_DAYS = 3650
+
+# The range of `search --limit`, the same as the REST search and MCP `recall`.
+SEARCH_LIMIT_MIN = 1
+SEARCH_LIMIT_MAX = 50
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -323,6 +332,10 @@ async def _cmd_search(query: str, space: str | None, limit: int) -> None:
     from memory_vault.scheduler.schedules import printable
     from memory_vault.services.search import clean_query_text, hybrid_search, resolve_space_names
 
+    if not SEARCH_LIMIT_MIN <= limit <= SEARCH_LIMIT_MAX:
+        print(f"--limit must be between {SEARCH_LIMIT_MIN} and {SEARCH_LIMIT_MAX}, got {limit}.")
+        sys.exit(1)
+
     # A byte that is not valid UTF-8 in argv arrives as a lone surrogate, which
     # cannot be searched for or printed.
     query = clean_query_text(query)
@@ -359,19 +372,22 @@ async def _cmd_search(query: str, space: str | None, limit: int) -> None:
 async def _cmd_token(args) -> None:
     from memory_vault.api.deps import create_token, revoke_token
     from memory_vault.models.db import close_pool, fetch_all, init_pool
+    from memory_vault.scheduler.schedules import printable
+
+    if args.token_cmd == "create":
+        expires_in_days = getattr(args, "expires_in_days", None)
+        if expires_in_days is not None and not 1 <= expires_in_days <= MAX_TOKEN_EXPIRY_DAYS:
+            print(f"--expires-in-days must be between 1 and {MAX_TOKEN_EXPIRY_DAYS}.")
+            sys.exit(1)
 
     await init_pool()
     try:
         if args.token_cmd == "create":
-            expires_in_days = getattr(args, "expires_in_days", None)
-            if expires_in_days is not None and expires_in_days < 1:
-                print("--expires-in-days must be 1 or greater.")
-                sys.exit(1)
             plaintext = await create_token(args.name, expires_in_days)
             print("")
             print("  Token created. Copy it now — it will NOT be shown again.")
             print("")
-            print(f"  Name:  {args.name}")
+            print(f"  Name:  {printable(args.name)}")
             print(f"  Token: {plaintext}")
             if expires_in_days is not None:
                 print(f"  Expires: in {expires_in_days} day{'s' if expires_in_days != 1 else ''}")
@@ -386,9 +402,15 @@ async def _cmd_token(args) -> None:
                 print(f"No active token with prefix: {args.prefix}")
                 sys.exit(1)
         elif args.token_cmd == "list":
+            # The dates are formatted by the database: a date past the year 9999
+            # (one inserted by SQL, or by an older version without a cap) cannot
+            # be turned into a Python datetime, and one such row used to make
+            # this list fail for every token.
             rows = await fetch_all(
-                """SELECT name, token_prefix, created_at, last_used_at, revoked_at,
-                          expires_at,
+                """SELECT name, token_prefix,
+                          to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_text,
+                          to_char(expires_at, 'YYYY-MM-DD HH24:MI:SS') AS expires_text,
+                          (revoked_at IS NOT NULL) AS is_revoked,
                           (expires_at IS NOT NULL AND expires_at <= now()) AS is_expired
                    FROM api_tokens ORDER BY created_at DESC"""
             )
@@ -399,16 +421,18 @@ async def _cmd_token(args) -> None:
             for r in rows:
                 # Revoked wins over expired: revocation is a decision someone
                 # made, expiry is just time passing.
-                if r["revoked_at"]:
+                if r["is_revoked"]:
                     status_txt = "revoked"
                 elif r["is_expired"]:
                     status_txt = "expired"
                 else:
                     status_txt = "active"
-                created = str(r["created_at"])[:19]
-                expires = str(r["expires_at"])[:19] if r["expires_at"] else "never"
+                created = r["created_text"] or "-"
+                expires = r["expires_text"] or "never"
+                # Stored text goes through printable(), as in `space list`: a
+                # name can hold terminal escapes and line breaks.
                 print(
-                    f"{r['name']:<20} {r['token_prefix']:<14} "
+                    f"{printable(r['name']):<20} {printable(r['token_prefix']):<14} "
                     f"{created:<22} {expires:<22} {status_txt}"
                 )
     finally:
@@ -416,18 +440,20 @@ async def _cmd_token(args) -> None:
 
 
 async def _cmd_space(args) -> None:
-    import re
-
     from memory_vault.models.db import close_pool, execute_query, fetch_all, fetch_one, init_pool
+    from memory_vault.scheduler.schedules import printable
+    from memory_vault.services.spaces import InvalidSpaceName, validate_space_name
 
     await init_pool()
     try:
         if args.space_cmd == "create":
-            name = args.name.strip()
-            if not re.match(r"^[a-z0-9][a-z0-9-]*$", name) or len(name) > 64:
-                print(
-                    f"Invalid space name: {name!r}. Use lowercase letters, digits, hyphens (max 64)."
-                )
+            name = args.name
+            # The same check as the API and MCP: the whole name must match, and
+            # a reserved name is refused.
+            try:
+                validate_space_name(name)
+            except InvalidSpaceName as e:
+                print(f"Invalid space name: {printable(e)}")
                 sys.exit(1)
             existing = await fetch_one("SELECT 1 FROM memory_spaces WHERE name = %s", (name,))
             if existing:
@@ -449,8 +475,6 @@ async def _cmd_space(args) -> None:
             if not rows:
                 print("No spaces yet.")
                 return
-            from memory_vault.scheduler.schedules import printable
-
             print(f"{'NAME':<20} {'CHUNKS':<8} DESCRIPTION")
             for r in rows:
                 print(
