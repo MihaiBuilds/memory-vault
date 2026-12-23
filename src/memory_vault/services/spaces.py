@@ -225,7 +225,7 @@ async def move_chunk(chunk_id: str, target_space: str) -> dict[str, Any]:
     holds while holding something the delete needs. The lock does two things.
     A second move of the same memory waits for the first, then finds the memory
     already in the target and does nothing, so its links are not doubled. And a
-    graph write for the memory, which holds the same row FOR SHARE, either
+    graph write for the memory, which holds the same row the same way, either
     finishes before the move changes the space, or finds the memory gone from
     its space and writes nothing. The extraction after the move is an ordinary
     graph write and takes the space row first. If the target space is deleted
