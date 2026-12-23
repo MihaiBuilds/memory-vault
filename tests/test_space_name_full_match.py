@@ -78,6 +78,16 @@ class TestRest:
         assert 400 <= r.status_code < 500, r.text
         assert await _space_names() == before
 
+    async def test_the_explicit_create_and_delete_refuse_it_too(self, client, auth_headers):
+        before = await _space_names()
+
+        created = await client.post("/api/spaces", json={"name": BROKEN}, headers=auth_headers)
+        deleted = await client.delete("/api/spaces/work%0A", headers=auth_headers)
+
+        assert created.status_code == 422
+        assert deleted.status_code == 422
+        assert await _space_names() == before
+
     async def test_a_plain_name_is_still_created_on_first_write(self, client, auth_headers):
         r = await client.post(
             "/api/ingest/text",
