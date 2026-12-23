@@ -21,15 +21,15 @@ export default function App() {
     <div className="min-h-screen flex flex-col">
       <NetworkBanner />
       <header className="sticky top-0 z-10 bg-bg border-b border-border">
-        <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
+        <div className="max-w-6xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           <h1 className="text-lg font-semibold text-text">Memory Vault</h1>
-          <nav className="flex gap-1">
+          <nav className="flex flex-wrap gap-1">
             {navItems.map((item) => (
               <NavLink
                 key={item.to}
                 to={item.to}
                 className={({ isActive }) =>
-                  `px-4 py-2 rounded-md text-sm border transition-colors ${
+                  `px-3 sm:px-4 py-2 rounded-md text-sm border transition-colors ${
                     isActive
                       ? 'bg-bg3 text-text border-accent'
                       : 'bg-bg2 text-text2 border-border hover:text-text hover:border-text2'
