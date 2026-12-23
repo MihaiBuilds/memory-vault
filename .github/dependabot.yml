@@ -18,15 +18,13 @@ updates:
     # even when CI passes; require deliberate manual upgrades with a
     # compatibility check.
     ignore:
-      - dependency-name: "sentence-transformers"
+      - dependency-name: "onnxruntime"
         update-types: ["version-update:semver-major"]
       - dependency-name: "spacy"
         update-types: ["version-update:semver-major"]
       - dependency-name: "pgvector"
         update-types: ["version-update:semver-major"]
-      - dependency-name: "transformers"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "torch"
+      - dependency-name: "tokenizers"
         update-types: ["version-update:semver-major"]
       - dependency-name: "numpy"
         update-types: ["version-update:semver-major"]
@@ -86,7 +84,7 @@ updates:
     commit-message:
       prefix: "deps(docker)"
     # Pin the Python base image at the 3.13 minor. Heavy C-extension deps
-    # (spaCy, torch, numpy) lag cp3XX wheels by 6-12+ months after new
+    # (spaCy, onnxruntime, numpy) lag cp3XX wheels by 6-12+ months after new
     # Python major.minor releases; auto-bumping to bleeding-edge Python
     # ships containers that can't install their own deps. See issue #79.
     # Patch bumps (3.13.14 → 3.13.15) are still allowed automatically.

@@ -57,11 +57,10 @@ jobs:
         with:
           path: |
             ~/.cache/huggingface
-            ~/.cache/torch
             ~/.cache/pip
-          key: ml-models-${{ runner.os }}-py${{ matrix.python-version }}-v1
+          key: ml-models-onnx-${{ runner.os }}-py${{ matrix.python-version }}-v1
           restore-keys: |
-            ml-models-${{ runner.os }}-py${{ matrix.python-version }}-
+            ml-models-onnx-${{ runner.os }}-py${{ matrix.python-version }}-
 
       - name: Install package + dev deps
         run: |
@@ -137,12 +136,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      # The way the Docker images install: CPU-only torch first, then the
-      # package itself. Not editable, no extras, nothing else by hand.
+      # The way the Docker images install: just the package itself. Not
+      # editable, no extras, nothing else by hand.
       - name: Install the way the images do (no extras)
-        run: |
-          pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
-          pip install --no-cache-dir .
+        run: pip install --no-cache-dir .
 
       - name: Show what was installed
         run: pip list

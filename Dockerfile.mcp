@@ -17,9 +17,6 @@ LABEL io.modelcontextprotocol.server.name="io.github.MihaiBuilds/memory-vault"
 
 WORKDIR /app
 
-# CPU-only PyTorch (sentence-transformers needs torch for embeddings)
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
-
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
 
@@ -28,8 +25,7 @@ RUN pip install --no-cache-dir . \
 
 # Model caches must live somewhere the non-root user owns; HF_HOME defaults to
 # /root/.cache, which that user can neither read nor write.
-ENV HF_HOME=/opt/model-cache/huggingface \
-    SENTENCE_TRANSFORMERS_HOME=/opt/model-cache/sentence-transformers
+ENV HF_HOME=/opt/model-cache/huggingface
 
 # Create the user BEFORE the model download. A `chown -R` afterwards rewrites
 # every model file into a new layer, storing the whole ~92MB cache twice in the
@@ -59,7 +55,7 @@ RUN set -e; \
 # Bake the embedding model in at build time. An MCP server is launched by a
 # client on demand, so a first-run download would put a network fetch in the
 # path of the user's first recall — and fail outright on a read-only rootfs.
-RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+RUN python -c "from memory_vault.services.embedding import _get_model; _get_model()"
 
 # stdio MCP server — no port exposed, no healthcheck (stdio has no HTTP surface)
 ENTRYPOINT ["python", "-m", "memory_vault.mcp"]

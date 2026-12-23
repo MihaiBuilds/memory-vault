@@ -28,7 +28,7 @@ from memory_vault.models.db import (
     fetch_one,
     get_pool,
 )
-from memory_vault.services.embedding import _get_model, embed, embed_batch
+from memory_vault.services.embedding import embed, embed_batch, tokenize
 
 logger = logging.getLogger(__name__)
 
@@ -247,10 +247,7 @@ def expand_query(query_text: str) -> list[str]:
 
 def _extract_key_terms(text: str) -> list[str]:
     """Use the tokenizer to find content-bearing words via WordPiece subword analysis."""
-    model = _get_model()
-    tokenizer = model.tokenizer
-
-    tokens = tokenizer.tokenize(text)
+    tokens = tokenize(text)
 
     words: list[tuple[str, int]] = []
     current_word_parts: list[str] = []

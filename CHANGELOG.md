@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Embeddings run on onnxruntime instead of PyTorch.** The default model is the
+  same `all-MiniLM-L6-v2`, run from the unquantized ONNX file its authors
+  publish, and its vectors match the old ones, so stored embeddings stay valid
+  and nothing needs re-embedding. `sentence-transformers` and `torch` are no
+  longer installed. If you set `EMBEDDING_MODEL` to another model, it must ship
+  `onnx/model.onnx`, use mean or CLS pooling and set no default prompt. A model
+  that does not is refused with an error that names it, never replaced by
+  another. Without Docker, the ONNX file is downloaded the first time something
+  is embedded, so that first use needs a network connection.
+  `SENTENCE_TRANSFORMERS_HOME` is no longer read; use `HF_HOME` to move the
+  model cache. onnxruntime's own telemetry, which is on by default, is turned
+  off. Closes #33.
+
 ### Fixed
 
 - **spaCy loads on first use instead of at import.** The extractor called

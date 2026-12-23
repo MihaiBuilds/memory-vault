@@ -175,7 +175,7 @@ Three things are deliberate about this stack:
 
 - **One database, not two.** Vector embeddings, full-text indexes, and relational data all live in Postgres. No separate vector DB to keep in sync.
 - **Frontend-agnostic.** The dashboard is one consumer of the API, not the API itself. MCP, REST, CLI, and your own apps are equal first-class clients.
-- **CPU-only by default.** No GPU required. Embeddings (sentence-transformers) and entity extraction (spaCy) both run on a normal laptop.
+- **CPU-only by default.** No GPU required. Embeddings (onnxruntime) and entity extraction (spaCy) both run on a normal laptop.
 
 ---
 
@@ -183,7 +183,7 @@ Three things are deliberate about this stack:
 
 - **PostgreSQL 16 + pgvector** — vector storage and hybrid search in one database
 - **Python 3.11+** — async backend with psycopg 3
-- **sentence-transformers** — `all-MiniLM-L6-v2` embeddings (384-d, runs on CPU)
+- **onnxruntime** — runs the sentence-transformers `all-MiniLM-L6-v2` embedding model (384-d, on CPU, no PyTorch)
 - **spaCy** — `en_core_web_sm` for entity extraction (CPU-only, no LLM calls)
 - **FastAPI** — REST API with bearer auth, rate limiting, and OpenAPI docs
 - **React 19 + Vite + TanStack Query** — web dashboard, baked into the main Docker image
@@ -938,7 +938,7 @@ No. Default embeddings (`all-MiniLM-L6-v2`, 384-d) and entity extraction (`en_co
 
 ### Is my data sent to the cloud?
 
-No. Memory Vault is self-hosted end-to-end. Embeddings are local (sentence-transformers), entity extraction is local (spaCy), chat uses your local LM Studio instance. No telemetry, no API calls to OpenAI / Anthropic / anyone. Your data stays on your machine, period.
+No. Memory Vault is self-hosted end-to-end. Embeddings are local (onnxruntime), entity extraction is local (spaCy), chat uses your local LM Studio instance. No telemetry, no API calls to OpenAI / Anthropic / anyone. Your data stays on your machine, period.
 
 ### Can I use it without Claude?
 
@@ -989,7 +989,7 @@ A PRO tier for teams and advanced features is planned.
 
 - **[@rivestack](https://x.com/rivestack)** — Postgres + pgvector tuning tips that landed in v1.0 (`maintenance_work_mem=1GB` for fast HNSW builds). More of his suggestions are on the list.
 - **Beta testers** — the people who cloned, broke, and reported things during M1-M7
-- **The open source giants this is built on** — PostgreSQL, pgvector, sentence-transformers, spaCy, FastAPI, FastMCP, React, Cytoscape.js
+- **The open source giants this is built on** — PostgreSQL, pgvector, sentence-transformers, ONNX Runtime, spaCy, FastAPI, FastMCP, React, Cytoscape.js
 
 ---
 

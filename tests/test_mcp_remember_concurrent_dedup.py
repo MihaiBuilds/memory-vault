@@ -44,10 +44,8 @@ async def test_concurrent_remember_stores_one_chunk(monkeypatch):
 
     space_id = await _space_id()
 
-    # Stub the embedding. This test is about database concurrency, and running
-    # the real model on two threads at once crashes the process — the shared
-    # SentenceTransformer is not safe for parallel `encode` calls. A fixed
-    # vector keeps the test on the behaviour it is actually asserting.
+    # Stub the embedding. This test is about database concurrency, and a fixed
+    # vector keeps it on the behaviour it is actually asserting.
     monkeypatch.setattr(server, "embed", lambda text: [0.1] * 384)
 
     # Deterministic interleaving: neither call proceeds to its write until both

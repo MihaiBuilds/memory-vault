@@ -126,6 +126,10 @@ Vector embeddings, full-text indexes, knowledge graph, tokens, and observability
 
 **Model:** `all-MiniLM-L6-v2` from sentence-transformers — 384 dimensions, runs on CPU, no GPU required, no API calls.
 
+**Runtime:** the model's own unquantized ONNX export, run by `onnxruntime`. PyTorch is not installed. The vectors match what the sentence-transformers library produces, and a test holds them to a stored reference.
+
+**Other models:** `EMBEDDING_MODEL` can name another sentence-transformers model if it ships `onnx/model.onnx`, uses mean or CLS pooling and sets no default prompt. Anything else is refused with an error that names the model; it never falls back to a different one. Vectors were compared with sentence-transformers for the default model and `BAAI/bge-small-en-v1.5` only.
+
 The model is downloaded on first ingest and cached under `~/.cache/huggingface`. In Docker, this is part of the image build, so the running container has zero first-run download.
 
 **Index:** pgvector HNSW with `vector_cosine_ops`. Default `ef_search=40` — fine at thousands of chunks, starts to lose recall past tens of thousands.
@@ -176,7 +180,7 @@ For every chunk produced by an adapter:
 
 1. **Parse → chunk** — adapter-specific.
 2. **Dedup check** — `content_hash` (SHA-256) is compared against existing chunks in the target space. Duplicates are skipped, not re-embedded.
-3. **Embed** — sentence-transformers, batched (`EMBEDDING_BATCH_SIZE=32` by default).
+3. **Embed** — onnxruntime, batched (`EMBEDDING_BATCH_SIZE=32` by default).
 4. **Insert** — single `INSERT` per chunk; `content_tsv` is populated by a Postgres trigger automatically.
 5. **Extract entities** — spaCy NER + multi-token noun-phrase detection runs synchronously on the same CPU as the embedding step. Entities, relationships, and entity_mentions are written in the same transaction as the chunk.
 
