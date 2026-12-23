@@ -16,6 +16,7 @@ import psycopg.errors
 
 from memory_vault.extraction.spacy_extractor import Entity, Relationship
 from memory_vault.models.db import get_pool
+from memory_vault.services.graph_turns import graph_turn
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,13 @@ logger = logging.getLogger(__name__)
 #   a lost-write race: a write that updates an existing entity touches no space
 #   row, so without it its mention could commit just after the delete counted
 #   the space as unused.
+#   Waiting at the database holds a pool connection, so the writes and merges
+#   of one process first queue inside the process (`services/graph_turns.py`):
+#   one at a time per space, and a few at a time over all spaces. That keeps a
+#   held space row from using up the pool and stopping every other request. It
+#   is not a lock the other steps depend on: the space row is what keeps writers
+#   apart across processes (the command line, the scheduler, a second app
+#   process), and a purge, which runs in such a process, only takes the row.
 # - Chunk row. The write takes it FOR NO KEY UPDATE, and only if the chunk is
 #   still in the space the extraction was started for. `move_chunk` locks the
 #   same row the same way before it changes `space_id`, so a move cannot slip in
@@ -80,7 +88,8 @@ logger = logging.getLogger(__name__)
 #
 # The retry is a safety net, not the plan. A write that Postgres ends with a
 # deadlock error is tried again as a whole (up to MAX_TRIES tries in all, each
-# in a new transaction that repeats every check above), and only then is the
+# in a new transaction, after a new turn, that repeats every check above; between
+# two tries nothing is held), and only then is the
 # failure logged and the memory kept without links. The paths above take turns
 # in a space, so no deadlock among them is known; the retry is for a lock order
 # that is not written down here, such as a path added later or a session that
@@ -130,9 +139,15 @@ async def write_graph_for_chunk(
     writer is tried again, in a new transaction, up to MAX_TRIES in all; any
     other error is not.
     """
+    if not entities:
+        return
     for attempt in range(1, MAX_TRIES + 1):
         try:
-            await _write_once(chunk_id, space_id, entities, relationships)
+            # Wait for the turn in this process before asking the pool for a
+            # connection (see services/graph_turns.py). Between two tries
+            # neither the turn nor a connection is held.
+            async with graph_turn(space_id):
+                await _write_once(chunk_id, space_id, entities, relationships)
             return
         except psycopg.errors.DeadlockDetected:
             if attempt == MAX_TRIES:

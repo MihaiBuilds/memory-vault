@@ -8,10 +8,16 @@ moving one takes on a space row (a foreign-key check). A space delete still
 takes the row FOR UPDATE and still waits for all of them.
 
 The first half pins the waiting itself. The second half drives the sessions into
-the order that used to end in a deadlock (a name that only exists after a write
-has looked for it, met by a purge, a merge or another write) and checks that
-nobody has to be tried again: the retries are switched off in those tests, so a
+the order the space lock keeps apart (a name that only exists after a write has
+looked for it, met by a purge, a merge or another write) and checks that nobody
+has to be tried again: the retries are switched off in those tests, so a
 deadlock shows up as a failed write, a failed purge or a failed merge.
+
+Writes and merges also queue inside the process (`test_graph_turns`). Where a
+test here is about the database lock, one side calls the path below that queue
+(`_write_once`, `_merge_in_one_transaction`) or is a purge, which runs in another
+process and never uses it, so the two meet at the database as sessions of two
+processes would.
 
 All of it is driven by locks, never by sleeps, as in `test_graph_lock_order`.
 """
@@ -25,10 +31,10 @@ import pytest
 import pytest_asyncio
 
 from memory_vault.extraction import graph_writer
-from memory_vault.extraction.graph_writer import write_graph_for_chunk
+from memory_vault.extraction.graph_writer import _write_once, write_graph_for_chunk
 from memory_vault.models.db import execute_query
 from memory_vault.services import maintenance
-from memory_vault.services.graph import merge_entities
+from memory_vault.services.graph import _merge_in_one_transaction, merge_entities
 from memory_vault.services.maintenance import purge_forgotten_memories
 from memory_vault.services.spaces import move_chunk
 from tests.test_graph_data_integrity import _chunk_in, _mentions, _wait_for_lock_waiters
@@ -140,9 +146,11 @@ class TestPathsInOneSpaceWaitForEachOther:
         c2 = await _chunk_in(space_id, "two")
         pause = _Pause(monkeypatch, 2)
 
-        first = scene.start(write_graph_for_chunk(c1, space_id, [_ent("Alpha")], []))
+        # `_write_once` skips the queue inside the process, so this tests the
+        # database lock alone, which is what other processes meet.
+        first = scene.start(_write_once(c1, space_id, [_ent("Alpha")], []))
         await asyncio.wait_for(pause.reached[0].wait(), 20)
-        second = scene.start(write_graph_for_chunk(c2, space_id, [_ent("Alpha")], []))
+        second = scene.start(_write_once(c2, space_id, [_ent("Alpha")], []))
         await _wait_for_lock_waiters(1)
         assert not pause.reached[1].is_set(), (
             "the second write went on while the first held the space"
@@ -224,9 +232,7 @@ class TestNobodyIsEndedByADeadlock:
     A write looks for the entities that exist, and finds only some. Before the
     write goes on, another session creates an entity with a name that sorts
     before the one it found. The write then reaches that entity late, after it
-    has locked one that sorts after it. Without turns, a purge, a merge or
-    another write that holds the late entity and wants the first one makes a
-    cycle with it.
+    has locked one that sorts after it.
     """
 
     @pytest.fixture(autouse=True)
@@ -250,14 +256,16 @@ class TestNobodyIsEndedByADeadlock:
         pause = _Pause(monkeypatch, 2)
 
         with caplog.at_level(logging.ERROR):
-            w1 = asyncio.create_task(write_graph_for_chunk(c1, space_id, entities, []))
+            # `_write_once` skips the queue inside the process: these two meet
+            # at the database lock, as two processes would.
+            w1 = asyncio.create_task(_write_once(c1, space_id, entities, []))
             await asyncio.wait_for(pause.reached[0].wait(), 20)
             await execute_query(
                 "INSERT INTO entities (name, type, space_id) VALUES ('Xray', 'Tool', %s)",
                 (space_id,),
                 commit=True,
             )
-            w3 = asyncio.create_task(write_graph_for_chunk(c3, space_id, entities, []))
+            w3 = asyncio.create_task(_write_once(c3, space_id, entities, []))
             await _first_of(pause.reached[1].wait(), _wait_for_lock_waiters(1))
             if pause.reached[1].is_set():
                 # Not taking turns: the second write got past its lookup and
@@ -268,8 +276,9 @@ class TestNobodyIsEndedByADeadlock:
             else:
                 pause.go[0].set()
                 pause.go[1].set()
-            await asyncio.wait_for(asyncio.gather(w1, w3), 60)
+            outcome = await asyncio.wait_for(asyncio.gather(w1, w3, return_exceptions=True), 60)
 
+        assert outcome == [None, None], outcome
         _no_failure_logged(caplog)
         assert (await _mentions(c1), await _mentions(c3)) == (2, 2)
 
@@ -323,7 +332,9 @@ class TestNobodyIsEndedByADeadlock:
             writer = scene.start(write_graph_for_chunk(fresh, space_id, entities, []))
             await asyncio.wait_for(pause.reached[0].wait(), 20)
             await _entity(space_id, "Alpha Entity", LOW)
-            merger = scene.start(merge_entities(LOW, HIGH))
+            # The merge without the queue inside the process: it meets the
+            # write at the database lock, as a merge in another process would.
+            merger = scene.start(_merge_in_one_transaction(LOW, HIGH))
             await _wait_for_lock_waiters(1)
             pause.go[0].set()
             outcome = await _run_all(writer, merger)

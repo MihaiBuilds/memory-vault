@@ -109,7 +109,12 @@ async def _purge_once(older_than_days: int) -> dict[str, int]:
        mode, so in one of these spaces the purge and they run one after the
        other, and nothing waits in a space that has nothing to purge. A
        purge of several spaces holds them all until it ends, and the id order
-       keeps two purges from waiting for each other. `delete_space` takes the
+       keeps two purges from waiting for each other. A purge runs in the
+       command line or the scheduler, never in the process that serves
+       requests, so it does not use the queue inside a process
+       (`services/graph_turns.py`) that the writes and merges of that process
+       wait in; it only holds the rows, and their writes for its spaces wait in
+       their own process without using its connection pool. `delete_space` takes the
        row FOR UPDATE, so a delete of the space waits for this purge, and then
        finds the space empty.
     2. The memory rows, FOR UPDATE. A graph write or a move holds its memory

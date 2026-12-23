@@ -25,7 +25,7 @@ import logging
 
 import pytest
 
-from memory_vault.extraction.graph_writer import write_graph_for_chunk
+from memory_vault.extraction.graph_writer import _write_once, write_graph_for_chunk
 from memory_vault.extraction.spacy_extractor import (
     Entity,
     Relationship,
@@ -529,7 +529,7 @@ class TestWriterAndMergeDoNotDeadlock:
         hold the high id and wait for the low one while the merge held the low
         id and waited for the high one.
         """
-        from memory_vault.services.graph import merge_entities
+        from memory_vault.services.graph import _merge_in_one_transaction
         from tests.test_graph_lock_order import HIGH, LOW
 
         a_id = await ensure_space("wm-a")
@@ -542,7 +542,9 @@ class TestWriterAndMergeDoNotDeadlock:
             write_graph_for_chunk(chunk_id, a_id, [_ent("Alpha"), _ent("Beta", 10)], [])
         )
         await _wait_until_blocked(scene, 1)
-        merger = scene.start(merge_entities(LOW, HIGH))
+        # Below the queue inside the process, so that the merge meets the write
+        # at the database, as a merge in another process would.
+        merger = scene.start(_merge_in_one_transaction(LOW, HIGH))
         await _wait_until_blocked(scene, 2)
         await scene.release()
         outcome = await _run_all(writer, merger)
@@ -628,8 +630,10 @@ class TestTwoExtractionsOfOneMemory:
         entities = [_ent("Alpha"), _ent("Beta", 10)]
 
         await scene.hold("SELECT id FROM chunks WHERE id = %s FOR NO KEY UPDATE", (chunk_id,))
-        w1 = scene.start(write_graph_for_chunk(chunk_id, space_id, entities, []))
-        w2 = scene.start(write_graph_for_chunk(chunk_id, space_id, entities, []))
+        # `_write_once` skips the queue inside the process: both meet at the
+        # database, as writes in two processes would.
+        w1 = scene.start(_write_once(chunk_id, space_id, entities, []))
+        w2 = scene.start(_write_once(chunk_id, space_id, entities, []))
         await _wait_until_blocked(scene, 2)
         await scene.release()
         await _run_all(w1, w2)
@@ -640,9 +644,8 @@ class TestTwoExtractionsOfOneMemory:
 class TestADeadlockBetweenWritersIsRetried:
     async def test_a_deadlock_with_a_session_outside_the_order_is_retried(self, scene, caplog):
         """
-        Two graph writes in one space take turns, so a deadlock between them
-        no longer happens. This one is forced with a session that is not part
-        of the lock order: it holds an entity the write needs, and then asks
+        Two graph writes in one space take turns. This deadlock is forced with
+        a session that is not part of the lock order: it holds an entity the write needs, and then asks
         for the space row the write holds. Postgres ends the write (it has been
         waiting longest), and the whole write runs again and keeps its links.
         """
