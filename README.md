@@ -54,7 +54,7 @@ To add a file, use the dashboard's **Ingest** page, or upload it through the API
 
 ```bash
 docker compose exec app memory-vault token create quickstart
-export MV_TOKEN=mv_...   # paste the token it printed
+read -rs MV_TOKEN && export MV_TOKEN   # paste the token it printed, then press Enter
 curl -X POST http://localhost:8000/api/ingest/file \
   -H "Authorization: Bearer $MV_TOKEN" \
   -F "file=@notes.md" \
@@ -654,7 +654,7 @@ Six pages:
 
 ### Forgetting a memory
 
-On the Browse page, **Forget** asks once more ("Forget? It is hidden, not erased."). A forgotten memory is hidden from search, chat and the lists, but its text stays in the database, and over the REST API it can still be read with `include_forgotten=true`. To remove forgotten memories for good, run the purge command:
+On the Browse page, **Forget** asks once more ("Forget? It is hidden, not erased."). A forgotten memory is hidden from search, chat and the lists, but its text stays in the database (and in any backup made earlier, even after a purge), and over the REST API it can still be read with `include_forgotten=true`. To remove forgotten memories for good, run the purge command:
 
 ```bash
 docker compose exec app memory-vault purge-forgotten
@@ -837,10 +837,10 @@ If you're running on a small box (4 GB total RAM or less, e.g. a tiny VPS), you 
 Back up the database with `pg_dump` in its custom format, from the `db` service:
 
 ```bash
-docker compose exec -T db pg_dump -U memory_vault -Fc memory_vault > memory_vault.dump
+(umask 077; docker compose exec -T db pg_dump -U memory_vault -Fc memory_vault > memory_vault.dump)
 ```
 
-`-T` keeps Docker from changing the binary output. The file holds everything, including memory text, token hashes and the search history, so keep it as private as the database.
+`-T` keeps Docker from changing the binary output, and `umask 077` in the brackets makes the file readable by you only. The file holds everything, including memory text, token hashes and the search history, so keep it as private as the database.
 
 To restore on a new machine, or into a fresh volume, start only the database. The image creates an empty `memory_vault` database; restore into it, then start everything:
 
@@ -875,7 +875,7 @@ docker compose exec -T db pg_restore -U memory_vault -d restore_test < memory_va
 
 ## Starting at boot
 
-In the bundled `docker-compose.yml`, `db` and `app` (and `scheduler`) have `restart: unless-stopped`. Memory Vault starts again after a reboot, a Docker restart or a crash, until you run `docker compose stop` or `docker compose down`. After a reboot Docker starts the containers without waiting for each other, so `app` can start before the database is ready; it then waits up to 30 seconds, exits, and Docker starts it again until the database answers.
+In the bundled `docker-compose.yml`, `db` and `app` (and `scheduler`) have `restart: unless-stopped`. Memory Vault starts again after a reboot, a Docker restart or a crash, until you run `docker compose stop` or `docker compose down`. After a reboot the dashboard's port 8000 is open on your network again, as the compose file publishes it on every interface; see [Authentication](#authentication) for how to limit it to this machine. After a reboot Docker starts the containers without waiting for each other, so `app` can start before the database is ready; it then waits up to 30 seconds, exits, and Docker starts it again until the database answers.
 
 To turn it off, delete the `restart: unless-stopped` lines (all of them) and run `docker compose up -d` again. For containers that are already running, this takes effect at once:
 

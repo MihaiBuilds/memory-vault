@@ -364,6 +364,10 @@ CREATE ROLE memory_vault_migrate LOGIN PASSWORD 'change_me_too';
 GRANT memory_vault_migrator TO memory_vault_migrate;
 ```
 
+Replace `change_me` and `change_me_too` with your own passwords. To set one
+without leaving it in a command history, leave `PASSWORD` out and run
+`\password <role>` in psql instead.
+
 **2. Hand the existing tables to the migrator, once.** The first start made them
 as the bootstrap user, and only an owner can change a table, so without this
 step the first later migration that changes a table fails with "must be owner".
@@ -415,6 +419,15 @@ DB_MIGRATION_PASSWORD: change_me_too
 Then run `docker compose up -d` again. With `DB_MIGRATION_USER` unset,
 migrations run as `DB_USER` — the single-role setup, unchanged.
 
+**4. Change the first user's password.** The bootstrap user (`memory_vault`)
+keeps the published default password and stays a superuser, so until its
+password changes, anyone who can reach the database port can still use it and
+the split protects little. In psql, as that user, run `\password memory_vault`.
+`POSTGRES_PASSWORD` in the compose file only counts when the database is first
+created, so changing it there does nothing for an existing database. The
+application no longer uses this login after step 3, and the backup commands
+in the README, which run inside the container, still work.
+
 Without step 2, the migrations that ship today still run, but the first one
 that changes a table will not, and a table created by a role other than the
 migrator does not carry the default privileges for the app and read-only roles
@@ -431,11 +444,13 @@ Run this once, as the bootstrap user, before you dump as the read-only role:
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO memory_vault_readonly;
 ```
 
-Then dump with that login (the password goes in `PGPASSWORD`, and `-h` makes
-the connection use it):
+Then dump with that login. Inside the database container the official image
+trusts local connections (the socket and `127.0.0.1`), so this does not ask for
+a password, and the login's own password only matters for connections from
+outside the container:
 
 ```bash
-docker compose exec -T -e PGPASSWORD=<its password> db pg_dump -h 127.0.0.1 -U <your read-only login> -Fc memory_vault > memory_vault.dump
+(umask 077; docker compose exec -T db pg_dump -U <your read-only login> -Fc memory_vault > memory_vault.dump)
 ```
 
 **After a restore on a new database,** the group roles do not exist, because

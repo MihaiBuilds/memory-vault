@@ -281,6 +281,20 @@ class TestLeastPrivilegeSection:
         assert "token hashes" in text
         assert "query_log" in text
 
+    def test_a_step_after_pointing_the_app_changes_the_first_users_password(self, section):
+        flat = _flat(section)
+        assert "\\password memory_vault" in section
+        assert flat.index("\\password memory_vault") > flat.index(
+            "DB_MIGRATION_USER: memory_vault_migrate"
+        )
+
+    def test_it_says_postgres_password_only_counts_when_the_database_is_first_created(
+        self, section
+    ):
+        text = _flat(section)
+        assert "POSTGRES_PASSWORD" in text
+        assert "first created" in text
+
     def test_the_login_roles_are_not_created_on_an_empty_database(self, section):
         text = _flat(section).lower()
         assert "empty database" in text
