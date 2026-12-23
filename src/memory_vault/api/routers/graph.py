@@ -319,7 +319,7 @@ async def list_relationships(
             JOIN entities s ON s.id = r.source_entity_id
             JOIN entities t ON t.id = r.target_entity_id
             WHERE {where_sql}
-            ORDER BY r.created_at DESC
+            ORDER BY r.created_at DESC, r.id DESC
             LIMIT %s OFFSET %s""",  # nosec B608
         tuple(params + [limit, offset]),
     )

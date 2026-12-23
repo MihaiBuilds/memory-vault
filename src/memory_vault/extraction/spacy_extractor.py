@@ -163,9 +163,12 @@ def extract_relationships(entities: list[Entity], text: str) -> list[Relationshi
     seen_pairs: set[frozenset[str]] = set()
 
     for a, b in combinations(entities, 2):
-        if a.name == b.name:
+        # Names are one entity when they differ only in letter case: the
+        # entity identity is case-insensitive, so a pair of them would be an
+        # edge from the entity to itself.
+        if a.name.lower() == b.name.lower():
             continue
-        pair = frozenset((a.name, b.name))
+        pair = frozenset((a.name.lower(), b.name.lower()))
         if pair in seen_pairs:
             continue
         seen_pairs.add(pair)
