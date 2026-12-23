@@ -300,17 +300,23 @@ class TestKeyTermsAreSafeAndKeepNumbers:
 
 
 async def _set_connection_default(setting: str, value: str | None) -> None:
-    """Set (or, with None, reset) a setting's default on every pooled connection."""
+    """Set (or, with None, reset) a setting's default on every idle pooled connection."""
     pool = await get_pool()
     async with contextlib.AsyncExitStack() as stack:
-        # Hold them all at once, so each is a different connection. The pool only
-        # has the connections it already opened; asking for more would wait.
+        # Hold them all at once, so each is a different connection. Only idle
+        # connections can be borrowed without waiting: `pool_size` also counts
+        # one that another test left still opening, which would wait 30 s.
         conns = [
             await stack.enter_async_context(pool.connection())
-            for _ in range(pool.get_stats()["pool_size"])
+            for _ in range(pool.get_stats()["pool_available"])
         ]
         for conn in conns:
             await conn.execute(f"RESET {setting}" if value is None else f"SET {setting} = {value}")
+        if value is not None:
+            # Each held connection is a different one: all must now have it.
+            for conn in conns:
+                cur = await conn.execute(f"SHOW {setting}")
+                assert (await cur.fetchone())[setting] == value
     if value is not None:
         seen = {(await fetch_all(f"SHOW {setting}"))[0][setting] for _ in range(20)}
         assert seen == {value}, f"pooled connections do not all start with {value}: {seen}"
