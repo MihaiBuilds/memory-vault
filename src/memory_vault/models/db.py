@@ -5,12 +5,14 @@ Uses psycopg 3 (async) with a connection pool. All queries go through
 helper functions that handle cursor management and error logging.
 """
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
 
+import psycopg
 from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool
+from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
 from memory_vault.config import settings
 
@@ -264,11 +266,45 @@ async def has_column(table: str, column: str) -> bool:
     return row is not None
 
 
+# How long the health check waits, in two steps, so that it answers within five
+# seconds. First for a connection from the pool. When none comes in that time
+# the pool is either fully in use (busy) or cannot reach the database (down),
+# and a direct connection tells the two apart.
+HEALTH_POOL_WAIT_SECONDS = 2.0
+HEALTH_PROBE_SECONDS = 2.0
+
+
+async def _probe_database(pool: AsyncConnectionPool) -> None:
+    """Connect to the database directly, outside the pool, and run one query.
+
+    Raises when the database does not answer in `HEALTH_PROBE_SECONDS`.
+    """
+
+    async def _connect_and_ask() -> None:
+        conn = await psycopg.AsyncConnection.connect(
+            pool.conninfo,
+            connect_timeout=max(1, int(HEALTH_PROBE_SECONDS)),
+            autocommit=True,
+        )
+        try:
+            await conn.execute("SELECT 1")
+        finally:
+            await conn.close()
+
+    await asyncio.wait_for(_connect_and_ask(), timeout=HEALTH_PROBE_SECONDS)
+
+
 async def health_check() -> dict[str, Any]:
-    """Run a lightweight check and return pool + server status."""
+    """Run a lightweight check and return pool + server status.
+
+    A pool that has no free connection is not a database that is down. After a
+    short wait for the pool, a direct connection decides: when it works the
+    database is up and the app is busy ("healthy", with `busy` set); when it
+    fails the database is down ("unhealthy").
+    """
     pool = await get_pool()
     try:
-        async with pool.connection() as conn:
+        async with pool.connection(timeout=HEALTH_POOL_WAIT_SECONDS) as conn:
             row = await conn.execute("SELECT version(), now() AS server_time")
             result = await row.fetchone()
             return {
@@ -277,6 +313,14 @@ async def health_check() -> dict[str, Any]:
                 "server_time": str(result["server_time"]),  # type: ignore[index]
                 "pool_size": pool.get_stats()["pool_size"],
             }
+    except PoolTimeout as e:
+        try:
+            await _probe_database(pool)
+        except Exception as probe_error:
+            logger.error("Health check failed: %s; direct connection: %s", e, probe_error)
+            return {"status": "unhealthy", "error": str(probe_error) or str(e)}
+        logger.info("Health check: no free pool connection, but the database answers (busy)")
+        return {"status": "healthy", "busy": True, "pool_size": pool.get_stats()["pool_size"]}
     except Exception as e:
         logger.error("Health check failed: %s", e)
         return {"status": "unhealthy", "error": str(e)}
