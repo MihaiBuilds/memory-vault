@@ -15,10 +15,12 @@ new dependency.
 Upgrading: no migration is needed. With login off (`API_AUTH_ENABLED=false`),
 open the dashboard by `localhost` or `127.0.0.1`, or list other names in
 `API_CORS_ORIGINS`; pages served from other origins must be listed there too.
-`API_RATE_LIMIT_PER_MIN` must be 1 or more, or unset; 0 or below stops the
-start. A batch upload above 101 MB is refused as a
-whole, so send it in parts. A purge now also removes graph entities that no
-memory uses any more.
+Use login off only on a machine no one else can reach, and publish the port as
+`127.0.0.1:8000:8000` (see the README). `API_RATE_LIMIT_PER_MIN` must be 1 or
+more, or unset; 0 or below stops the start. A batch upload above 101 MB is
+refused as a whole, so send it in parts. A purge now also removes graph
+entities that no memory uses any more. A long purge makes writes to its spaces
+wait until it ends.
 
 ### Fixed
 
@@ -46,10 +48,8 @@ memory uses any more.
   taken from a purged memory are removed from the graph. Entities that another
   memory still mentions or links to stay, and so does the search history.
 - **Graph writes, moves and paging keep their data whole.**
-  - Two memories stored at the same moment that named the same things in a
-    different order could deadlock, and one of them silently ended with no graph
-    links. Entities are now written in a fixed order, and a write that still
-    hits a deadlock is tried again, up to three tries.
+  - Entities are now written in a fixed order, and a write that still meets a
+    deadlock is tried again, up to three tries.
   - Graph writes, entity merges and purges in one space now run one after the
     other. Work in other spaces does not wait, and neither does storing a memory
     or moving one into the space. Graph writes and merges wait inside the
