@@ -642,18 +642,39 @@ class TestTwoExtractionsOfOneMemory:
 
 
 class TestADeadlockBetweenWritersIsRetried:
-    async def test_a_deadlock_with_a_session_outside_the_order_is_retried(self, scene, caplog):
+    async def test_a_deadlock_with_a_session_outside_the_order_is_retried(
+        self, scene, caplog, monkeypatch
+    ):
         """
         Two graph writes in one space take turns. This deadlock is forced with
         a session that is not part of the lock order: it holds an entity the write needs, and then asks
-        for the space row the write holds. Postgres ends the write (it has been
-        waiting longest), and the whole write runs again and keeps its links.
+        for the space row the write holds. Postgres ends the write, and the
+        whole write runs again and keeps its links.
+
+        Postgres looks for a deadlock once, `deadlock_timeout` after a session
+        starts to wait, and ends the session whose check finds it. So which
+        session is ended depends on whose check comes second, and on a busy
+        machine that is not always the write. The test fixes it: the asking
+        session never checks, and the write checks only after the asker has
+        had time to start waiting. Both settings last for one transaction
+        only (SET LOCAL), so nothing is left on a pooled connection.
         """
+        from memory_vault.extraction import graph_writer
+
         space_id = await ensure_space("rt-outside")
         chunk_id = await _chunk_in(space_id)
         existing = await _entity(space_id, "Xray")
 
+        original = graph_writer._lock_existing_entities
+
+        async def lock_with_a_late_check(conn, sid, ordered):
+            await conn.execute("SET LOCAL deadlock_timeout = '5s'")
+            await original(conn, sid, ordered)
+
+        monkeypatch.setattr(graph_writer, "_lock_existing_entities", lock_with_a_late_check)
+
         await scene.hold("SELECT id FROM entities WHERE id = %s FOR UPDATE", (existing,))
+        await scene._conn.execute("SET LOCAL deadlock_timeout = '1h'")  # the asker never checks
         with caplog.at_level(logging.WARNING):
             writer = scene.start(
                 write_graph_for_chunk(chunk_id, space_id, [_ent("Alpha"), _ent("Xray", 10)], [])
@@ -664,6 +685,7 @@ class TestADeadlockBetweenWritersIsRetried:
                     "SELECT id FROM memory_spaces WHERE id = %s FOR UPDATE", (space_id,)
                 )
             )
+            await _wait_until_blocked(scene, 2)  # the asker waits for the write
             await asyncio.wait_for(asker, 30)  # given the row once the write is ended
             await scene.release()
             await asyncio.wait_for(writer, 30)
