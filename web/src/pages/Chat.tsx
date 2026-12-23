@@ -13,6 +13,7 @@ const DEFAULT_LLM_URL = 'http://localhost:1234'
 
 interface AssistantTurn {
   role: 'assistant'
+  id: number
   content: string
   sources: ChatSource[]
   model: string | null
@@ -47,6 +48,9 @@ export default function ChatPage() {
   const [activeChunk, setActiveChunk] = useState<ChatSource | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
+  // Counts started answers. "New chat" bumps it, so late updates of an
+  // older answer can tell they no longer belong to the page.
+  const runRef = useRef(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   const spacesQuery = useQuery({
@@ -89,8 +93,10 @@ export default function ChatPage() {
     setQuestion('')
     const history = buildHistory()
     const userTurn: UserTurn = { role: 'user', content: q }
+    const runId = ++runRef.current
     const assistantTurn: AssistantTurn = {
       role: 'assistant',
+      id: runId,
       content: '',
       sources: [],
       model: null,
@@ -105,6 +111,17 @@ export default function ChatPage() {
     const controller = new AbortController()
     abortRef.current = controller
 
+    const updateTurn = (change: (cur: AssistantTurn) => AssistantTurn) => {
+      if (runRef.current !== runId) return
+      setTurns((prev) => {
+        const idx = prev.findIndex((t) => t.role === 'assistant' && t.id === runId)
+        if (idx === -1) return prev
+        const next = [...prev]
+        next[idx] = change(prev[idx] as AssistantTurn)
+        return next
+      })
+    }
+
     try {
       const stream = chatStream(
         {
@@ -118,11 +135,8 @@ export default function ChatPage() {
       )
 
       for await (const event of stream) {
-        setTurns((prev) => {
-          const next = [...prev]
-          const idx = next.length - 1
-          const cur = next[idx]
-          if (cur.role !== 'assistant') return prev
+        if (runRef.current !== runId) break
+        updateTurn((cur) => {
           const updated: AssistantTurn = { ...cur }
           if (event.type === 'sources') {
             updated.sources = event.sources
@@ -137,36 +151,20 @@ export default function ChatPage() {
             updated.status = 'error'
             updated.errorMessage = event.message
           }
-          next[idx] = updated
-          return next
+          return updated
         })
       }
 
-      setTurns((prev) => {
-        const next = [...prev]
-        const idx = next.length - 1
-        const cur = next[idx]
-        if (cur.role === 'assistant' && cur.status === 'streaming') {
-          next[idx] = { ...cur, status: 'done' }
-        }
-        return next
-      })
+      updateTurn((cur) =>
+        cur.status === 'streaming' ? { ...cur, status: 'done' } : cur,
+      )
     } catch (err) {
       if (controller.signal.aborted) {
-        // User-initiated cancel. The outer `streaming` flag is cleared in
-        // `finally`, but rendering keys off the turn's own status — so leaving
-        // it as 'streaming' left a stopped answer showing "Thinking…" or a
-        // pulsing cursor indefinitely. Move it to a terminal state while
-        // keeping whatever text had already arrived.
-        setTurns((prev) => {
-          const next = [...prev]
-          const idx = next.length - 1
-          const cur = next[idx]
-          if (cur.role === 'assistant' && cur.status === 'streaming') {
-            next[idx] = { ...cur, status: 'done' }
-          }
-          return next
-        })
+        // User-initiated cancel (Stop): keep the text that had arrived. After
+        // "New chat" the answer is gone and updateTurn does nothing.
+        updateTurn((cur) =>
+          cur.status === 'streaming' ? { ...cur, status: 'done' } : cur,
+        )
       } else {
         const message =
           err instanceof ApiError
@@ -174,19 +172,13 @@ export default function ChatPage() {
             : err instanceof Error
               ? err.message
               : 'Unknown error'
-        setTurns((prev) => {
-          const next = [...prev]
-          const idx = next.length - 1
-          const cur = next[idx]
-          if (cur.role === 'assistant') {
-            next[idx] = { ...cur, status: 'error', errorMessage: message }
-          }
-          return next
-        })
+        updateTurn((cur) => ({ ...cur, status: 'error', errorMessage: message }))
       }
     } finally {
-      setStreaming(false)
-      abortRef.current = null
+      if (runRef.current === runId) {
+        setStreaming(false)
+        abortRef.current = null
+      }
     }
   }
 
@@ -195,7 +187,10 @@ export default function ChatPage() {
   }
 
   function handleReset() {
-    if (streaming) abortRef.current?.abort()
+    abortRef.current?.abort()
+    abortRef.current = null
+    runRef.current += 1
+    setStreaming(false)
     setTurns([])
     setOpenSources({})
     setActiveChunk(null)
