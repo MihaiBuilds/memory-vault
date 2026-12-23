@@ -842,12 +842,11 @@ Back up the database with `pg_dump` in its custom format, from the `db` service:
 
 `-T` keeps Docker from changing the binary output, and `umask 077` in the brackets makes the file readable by you only. The file holds everything, including memory text, token hashes and the search history, so keep it as private as the database.
 
-To restore on a new machine, or into a fresh volume, start only the database. The image creates an empty `memory_vault` database; restore into it, then start everything:
+To restore on a new machine, or into a fresh volume, start only the database and wait until it is ready (`--wait`; without it the command returns early and the restore cannot connect). The image creates an empty `memory_vault` database; restore into it:
 
 ```bash
-docker compose up -d db
+docker compose up -d --wait db
 docker compose exec -T db pg_restore -U memory_vault -d memory_vault < memory_vault.dump
-docker compose up -d
 ```
 
 `pg_restore` ends with `errors ignored on restore` and exit code 1. The errors to expect are lines like `role "memory_vault_app" does not exist` on `GRANT` and `ALTER DEFAULT PRIVILEGES` statements: they are the grants for the optional [least-privilege roles](docs/threat-model.md#least-privilege-database-roles), which a new database does not have, and your data is not affected. If you use those roles, create them before you restore and the errors do not appear. Any other error is worth reading.
@@ -862,6 +861,12 @@ If the index is missing, the database log has `could not resize shared memory se
 
 ```bash
 docker compose exec -T db psql -U memory_vault -d memory_vault -c "CREATE INDEX chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops)"
+```
+
+Start the app only when the result is right, because the app fills an empty database with its own tables, and a restore into that fails. Then start everything:
+
+```bash
+docker compose up -d
 ```
 
 **Never restore into a database the app has already started on.** Its tables exist already, so the restore fails on them with `already exists` errors and ends with the same `errors ignored` line and exit code 1 as a harmless restore, and the data you meant to bring back can be missing. Restore into an empty database only. To try a restore without touching your data, make a second database and restore into that:

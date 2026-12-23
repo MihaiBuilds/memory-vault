@@ -142,6 +142,28 @@ class TestBackupAndRestore:
         assert "CREATE DATABASE" in section or "createdb" in section
         assert "empty" in section.lower()
 
+    def test_the_database_is_started_with_wait_so_the_restore_can_connect(self, section):
+        assert "docker compose up -d --wait db" in section
+        assert "docker compose up -d db" not in section
+
+    def test_the_wait_and_the_restore_are_in_one_block(self, section):
+        blocks = re.findall(r"```bash\n(.*?)```", section, re.S)
+        block = next(b for b in blocks if "up -d --wait db" in b)
+        assert "pg_restore" in block
+        assert block.index("--wait db") < block.index("pg_restore")
+
+    def test_the_app_is_started_in_its_own_block_after_the_check(self, section):
+        blocks = re.findall(r"```bash\n(.*?)```", section, re.S)
+        check = next(i for i, b in enumerate(blocks) if "chunks_embedding_idx'" in b)
+        start = next(i for i, b in enumerate(blocks) if b.strip() == "docker compose up -d")
+        assert start > check
+        assert "pg_restore" not in blocks[start]
+
+    def test_it_says_the_app_is_started_only_when_the_result_is_right(self, section):
+        text = _flat(section)
+        assert "only when the result is right" in text
+        assert "fills an empty database" in text
+
     def test_it_says_which_errors_can_be_ignored(self, section):
         text = _flat(section)
         assert 'role "memory_vault_app" does not exist' in text
