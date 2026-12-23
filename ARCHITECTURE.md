@@ -1,6 +1,6 @@
 # Memory Vault — Architecture Overview
 
-This document describes the technical architecture of Memory Vault as of **v1.8.0**. It covers the core components, the schema, how clients connect, and the design decisions behind the trade-offs.
+This document describes the technical architecture of Memory Vault as of **v1.8.1**. It covers the core components, the schema, how clients connect, and the design decisions behind the trade-offs.
 
 For user-facing setup and feature docs, see the [README](README.md). For contribution flow, see [CONTRIBUTING.md](CONTRIBUTING.md). For the threat model and security posture, see [SECURITY.md](SECURITY.md).
 
@@ -246,11 +246,11 @@ With `MCP_HTTP_ENABLED=true` the API also serves MCP at `/api/mcp/sse` and `/api
 
 All endpoints except `/api/health` require a bearer token. Tokens are created via the CLI (`memory-vault token create <name>`) and shown once in plaintext. Stored as SHA-256 hashes; lookup is constant-time.
 
-To disable auth entirely (local dev only): `API_AUTH_ENABLED=false`.
+To disable auth entirely, only on a machine no one else can reach and with the port published on `127.0.0.1`: `API_AUTH_ENABLED=false`.
 
 ### Rate limiting
 
-Simple per-IP request counter, default 120 req/min. Returns `429 Too Many Requests` with `Retry-After` header when tripped. Configurable via `API_RATE_LIMIT_PER_MIN`.
+A valid token has its own request counter and every other request counts against its address, default 120 req/min. Returns `429 Too Many Requests` with `Retry-After` header when tripped. Configurable via `API_RATE_LIMIT_PER_MIN`.
 
 ### Error handling
 

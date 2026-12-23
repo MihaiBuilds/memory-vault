@@ -1,6 +1,6 @@
 [project]
 name = "memory-vault"
-version = "1.8.0"
+version = "1.8.1"
 description = "Local-first AI memory system with hybrid search — PostgreSQL + pgvector"
 readme = "README.md"
 license = "MIT"

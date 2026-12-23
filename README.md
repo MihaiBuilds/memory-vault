@@ -293,7 +293,7 @@ If you're running Memory Vault via Docker, use `DB_HOST: "127.0.0.1"`. The bundl
 **The `memory-vault-mcp` image.** Run the image on the compose project's network and point it at the database service by name. Replace `memory-vault` in `memory-vault_default` with your compose project name (by default, the folder's name; `docker compose ls` shows it):
 
 ```bash
-docker run --rm -i --network memory-vault_default -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME=memory_vault -e DB_USER=memory_vault -e DB_PASSWORD=memory_vault ghcr.io/mihaibuilds/memory-vault-mcp:1.8.0
+docker run --rm -i --network memory-vault_default -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME=memory_vault -e DB_USER=memory_vault -e DB_PASSWORD=memory_vault ghcr.io/mihaibuilds/memory-vault-mcp:1.8.1
 ```
 
 As an MCP client setting, the same command is `"command": "docker"` with those words after `docker` as `"args"`. This form does not use the published port, so it does not depend on how your Docker handles `host.docker.internal`. The registry listing mentions that name for a database on the host. It reaches the loopback port above on Docker Desktop (checked on macOS); on Linux it does not reach the database, with or without `--add-host=host.docker.internal:host-gateway`: without it the name does not resolve, and with it the name points at an address the published port does not listen on, so the connection is refused. Use the compose-network form there.
@@ -864,7 +864,7 @@ Yes. Each instance is a single `docker compose up`. Use separate compose project
 
 ### What happens to my data on future updates?
 
-Migrations are versioned and forward-only. `docker compose pull && docker compose up -d` runs new migrations on start. Schema changes will be additive within v1.x — no destructive migrations on a minor version bump. That's part of the v1.x semver promise.
+Migrations are versioned and forward-only. To update, change both `memory-vault` image tags in your `docker-compose.yml` to the new version and keep your other settings. If you cloned the repository and never changed that file, `git pull` does it for you. Then `docker compose pull && docker compose up -d` runs new migrations on start. If you use the scheduler, run `docker compose --profile scheduler pull && docker compose --profile scheduler up -d` instead. If your MCP client runs the `memory-vault-mcp` image, change its tag to the new version too. Schema changes will be additive within v1.x — no destructive migrations on a minor version bump. That's part of the v1.x semver promise.
 
 ---
 
