@@ -419,7 +419,14 @@ DB_MIGRATION_PASSWORD: change_me_too
 Then run `docker compose up -d` again. With `DB_MIGRATION_USER` unset,
 migrations run as `DB_USER` — the single-role setup, unchanged.
 
-**4. Change the first user's password.** The bootstrap user (`memory_vault`)
+**4. Change the first user's password.** Before you do, point everything else
+that logs in as the first user at the app login (`memory_vault_app_login` and
+its password): the MCP client settings in the README (`DB_USER` and
+`DB_PASSWORD` in the `env` block, or in the `docker run` line) and any `.env`
+used by commands you run on the host. They stop working once the password
+changes. The MCP server runs no migrations, so the app login is enough for it.
+
+The bootstrap user (`memory_vault`)
 keeps the published default password and stays a superuser, so until its
 password changes, anyone who can reach the database port can still use it and
 the split protects little. In psql, as that user, run `\password memory_vault`.
