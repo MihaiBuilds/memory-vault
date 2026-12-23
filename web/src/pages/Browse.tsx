@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api } from '../api'
 
 const PAGE_SIZE = 20
+// How long the second click of a two-step forget stays armed.
+const CONFIRM_MS = 10_000
 
 export default function BrowsePage() {
   const qc = useQueryClient()
@@ -61,12 +63,12 @@ export default function BrowsePage() {
 
   useEffect(() => {
     if (!confirmId) return
-    const t = setTimeout(() => setConfirmId(null), 3000)
+    const t = setTimeout(() => setConfirmId(null), CONFIRM_MS)
     return () => clearTimeout(t)
   }, [confirmId])
 
 
-  function handleDeleteClick(chunkId: string) {
+  function handleForgetClick(chunkId: string) {
     if (confirmId === chunkId) {
       forgetMutation.mutate(chunkId)
     } else {
@@ -78,6 +80,16 @@ export default function BrowsePage() {
   const total = data?.total ?? 0
   const page = Math.floor(offset / PAGE_SIZE) + 1
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+  useEffect(() => {
+    // Forgetting the only memory on the last page leaves the offset past the
+    // end. Step back to the new last page instead of showing an empty view.
+    if (data && offset > 0 && offset >= data.total) {
+      const lastOffset = Math.max(0, (Math.ceil(data.total / PAGE_SIZE) - 1) * PAGE_SIZE)
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setOffset(lastOffset)
+    }
+  }, [data, offset])
 
   return (
     <div className="space-y-4">
@@ -138,7 +150,7 @@ export default function BrowsePage() {
 
       {forgetMutation.error && (
         <div className="rounded-lg border border-danger bg-bg2 p-4 text-sm text-danger">
-          Delete failed:{' '}
+          Forget failed:{' '}
           {forgetMutation.error instanceof ApiError
             ? `${forgetMutation.error.status} — ${forgetMutation.error.message}`
             : forgetMutation.error.message}
@@ -154,7 +166,7 @@ export default function BrowsePage() {
           <ul className="space-y-2 [overflow-anchor:none]">
             {data.chunks.map((c) => {
               const isConfirming = confirmId === c.chunk_id
-              const isDeleting =
+              const isForgetting =
                 forgetMutation.isPending && forgetMutation.variables === c.chunk_id
               return (
                 <li
@@ -172,17 +184,30 @@ export default function BrowsePage() {
                       <span>{new Date(c.created_at).toLocaleDateString()}</span>
                     )}
                     <div className="flex-1" />
-                    <button
-                      onClick={() => handleDeleteClick(c.chunk_id)}
-                      disabled={isDeleting}
-                      className={`px-3 py-1 rounded text-xs font-medium border transition-colors ${
-                        isConfirming
-                          ? 'bg-danger text-white border-danger'
-                          : 'bg-transparent text-text2 border-border hover:text-text hover:border-accent'
-                      } disabled:opacity-50 disabled:cursor-not-allowed`}
-                    >
-                      {isDeleting ? 'Deleting…' : isConfirming ? 'Confirm?' : 'Delete'}
-                    </button>
+                    <div className="flex flex-col items-end gap-1 max-w-full">
+                      <button
+                        onClick={() => handleForgetClick(c.chunk_id)}
+                        disabled={isForgetting}
+                        className={`px-3 py-1 rounded text-xs font-medium border transition-colors ${
+                          isConfirming
+                            ? 'bg-danger text-white border-danger'
+                            : 'bg-transparent text-text2 border-border hover:text-text hover:border-accent'
+                        } disabled:opacity-50 disabled:cursor-not-allowed`}
+                      >
+                        {isForgetting
+                          ? 'Forgetting…'
+                          : isConfirming
+                            ? 'Forget? It is hidden, not erased.'
+                            : 'Forget'}
+                      </button>
+                      {isConfirming && (
+                        <p className="text-xs text-text2 text-right max-w-xs">
+                          It can be removed for good with{' '}
+                          <code className="text-text">memory-vault purge-forgotten</code>, which by
+                          default only removes memories forgotten 30 or more days ago.
+                        </p>
+                      )}
+                    </div>
                   </div>
                   <div className="text-sm text-text whitespace-pre-wrap wrap-break-word">
                     {c.content}
