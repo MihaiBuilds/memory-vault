@@ -576,3 +576,216 @@ class TestTheWritersChunkLockConflictsWithAMove:
 
         _no_failure_logged(caplog)
         assert await _mentions(chunk_id) == 0
+
+
+# ---------------------------------------------------------------------------
+# Two writers of one memory, and a deadlock the order cannot rule out
+# ---------------------------------------------------------------------------
+
+
+async def _wait_for_lock_waiters(count: int) -> None:
+    """Wait until `count` sessions of this database wait for a lock."""
+    import psycopg
+
+    from memory_vault.config import settings
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 20
+    async with await psycopg.AsyncConnection.connect(
+        settings.database_url, autocommit=True
+    ) as watcher:
+        while True:
+            cur = await watcher.execute(
+                """SELECT COUNT(*) FROM pg_stat_activity
+                   WHERE datname = current_database() AND wait_event_type = 'Lock'"""
+            )
+            if (await cur.fetchone())[0] >= count:
+                return
+            assert loop.time() < deadline, f"fewer than {count} sessions ever waited for a lock"
+            await asyncio.sleep(0.02)
+
+
+class TestTwoExtractionsOfOneMemory:
+    async def test_two_writers_for_one_memory_and_one_space_write_its_links_once(self, scene):
+        """
+        Both are past the space row and held at the chunk row. A lock that does
+        not conflict with itself would let both through and both would write.
+        """
+        space_id = await ensure_space("tw-one")
+        chunk_id = await _chunk_in(space_id)
+        entities = [_ent("Alpha"), _ent("Beta", 10)]
+
+        await scene.hold("SELECT id FROM chunks WHERE id = %s FOR NO KEY UPDATE", (chunk_id,))
+        w1 = scene.start(write_graph_for_chunk(chunk_id, space_id, entities, []))
+        w2 = scene.start(write_graph_for_chunk(chunk_id, space_id, entities, []))
+        await _wait_until_blocked(scene, 2)
+        await scene.release()
+        await _run_all(w1, w2)
+
+        assert await _mentions(chunk_id) == 2
+
+
+class TestADeadlockBetweenWritersIsRetried:
+    async def test_three_writers_with_new_names_a_and_x_all_keep_their_links(
+        self, monkeypatch, caplog
+    ):
+        """
+        W1 looks for existing entities and finds none. Another session commits
+        Xray. W3 looks and locks Xray as existing. W1 inserts Alpha and waits
+        for Xray, W3 inserts Alpha and waits for W1. Postgres ends one of them;
+        the write is tried again and both memories keep their links.
+        """
+        from memory_vault.extraction import graph_writer
+
+        space_id = await ensure_space("rt-three")
+        c1 = await _chunk_in(space_id, "one")
+        c3 = await _chunk_in(space_id, "three")
+        entities = [_ent("Alpha"), _ent("Xray", 10)]
+
+        original = graph_writer._lock_existing_entities
+        gates = [(asyncio.Event(), asyncio.Event()), (asyncio.Event(), asyncio.Event())]
+        calls: list[int] = []
+
+        async def paused_after_the_lookup(conn, sid, ordered):
+            await original(conn, sid, ordered)
+            n = len(calls)
+            calls.append(n)
+            if n < 2:  # only the first try of each of the first two writers
+                reached, go = gates[n]
+                reached.set()
+                await go.wait()
+
+        monkeypatch.setattr(graph_writer, "_lock_existing_entities", paused_after_the_lookup)
+
+        with caplog.at_level(logging.ERROR):
+            w1 = asyncio.create_task(write_graph_for_chunk(c1, space_id, entities, []))
+            await asyncio.wait_for(gates[0][0].wait(), 20)
+            await execute_query(
+                "INSERT INTO entities (name, type, space_id) VALUES ('Xray', 'Tool', %s)",
+                (space_id,),
+                commit=True,
+            )
+            w3 = asyncio.create_task(write_graph_for_chunk(c3, space_id, entities, []))
+            await asyncio.wait_for(gates[1][0].wait(), 20)
+            gates[0][1].set()  # W1 inserts Alpha and waits for Xray, held by W3
+            await _wait_for_lock_waiters(1)
+            gates[1][1].set()  # W3 inserts Alpha and waits for W1
+            await asyncio.wait_for(asyncio.gather(w1, w3), 60)
+
+        _no_failure_logged(caplog)
+        assert (await _mentions(c1), await _mentions(c3)) == (2, 2)
+
+    @pytest.fixture
+    def raising(self, monkeypatch):
+        from memory_vault.extraction import graph_writer
+
+        calls: list[int] = []
+
+        def install(errors, then_original=True):
+            original = graph_writer._lock_existing_entities
+
+            async def seam(conn, sid, ordered):
+                calls.append(1)
+                if errors and (len(calls) <= len(errors) or not then_original):
+                    raise errors[min(len(calls), len(errors)) - 1]
+                await original(conn, sid, ordered)
+
+            monkeypatch.setattr(graph_writer, "_lock_existing_entities", seam)
+            monkeypatch.setattr(graph_writer, "_backoff", _no_wait, raising=False)
+            return calls
+
+        return install
+
+    async def test_a_deadlock_on_the_first_try_is_retried_and_the_links_are_written(
+        self, raising, caplog
+    ):
+        import psycopg.errors
+
+        space_id = await ensure_space("rt-once")
+        chunk_id = await _chunk_in(space_id)
+        calls = raising([psycopg.errors.DeadlockDetected("deadlock detected")])
+
+        with caplog.at_level(logging.ERROR):
+            await write_graph_for_chunk(chunk_id, space_id, [_ent("Alpha")], [])
+
+        assert len(calls) == 2
+        _no_failure_logged(caplog)
+        assert await _mentions(chunk_id) == 1
+
+    async def test_three_deadlocks_in_a_row_give_up_log_and_keep_the_memory(self, raising, caplog):
+        import psycopg.errors
+
+        space_id = await ensure_space("rt-three-tries")
+        chunk_id = await _chunk_in(space_id)
+        calls = raising(
+            [psycopg.errors.DeadlockDetected("deadlock detected")] * 5, then_original=False
+        )
+
+        with caplog.at_level(logging.ERROR):
+            await write_graph_for_chunk(chunk_id, space_id, [_ent("Alpha")], [])
+
+        assert len(calls) == 3
+        assert any("Graph write failed" in r.getMessage() for r in caplog.records)
+        assert await _mentions(chunk_id) == 0
+        assert await _space_of(chunk_id) == "rt-three-tries"
+
+    async def test_another_error_is_tried_once(self, raising, caplog):
+        space_id = await ensure_space("rt-other")
+        chunk_id = await _chunk_in(space_id)
+        calls = raising([ValueError("not a deadlock")], then_original=False)
+
+        with caplog.at_level(logging.ERROR):
+            await write_graph_for_chunk(chunk_id, space_id, [_ent("Alpha")], [])
+
+        assert len(calls) == 1
+        assert any("Graph write failed" in r.getMessage() for r in caplog.records)
+        assert await _mentions(chunk_id) == 0
+
+    async def test_a_retry_stops_when_the_links_are_there_by_then(self, raising, monkeypatch):
+        import psycopg.errors
+
+        from memory_vault.extraction import graph_writer
+
+        space_id = await ensure_space("rt-links")
+        chunk_id = await _chunk_in(space_id)
+        entity_id = await _entity(space_id, "Alpha")
+        raising([psycopg.errors.DeadlockDetected("deadlock detected")])
+
+        async def another_extraction_wrote_them(attempt):
+            await execute_query(
+                "INSERT INTO entity_mentions (entity_id, chunk_id, start_offset, end_offset) "
+                "VALUES (%s, %s, 0, 5)",
+                (entity_id, chunk_id),
+                commit=True,
+            )
+
+        monkeypatch.setattr(graph_writer, "_backoff", another_extraction_wrote_them, raising=False)
+        await write_graph_for_chunk(chunk_id, space_id, [_ent("Alpha")], [])
+
+        assert await _mentions(chunk_id) == 1
+
+    async def test_a_retry_writes_nothing_when_the_memory_moved_away_by_then(
+        self, raising, monkeypatch
+    ):
+        import psycopg.errors
+
+        from memory_vault.extraction import graph_writer
+
+        space_id = await ensure_space("rt-moved")
+        other = await ensure_space("rt-moved-to")
+        chunk_id = await _chunk_in(space_id)
+        raising([psycopg.errors.DeadlockDetected("deadlock detected")])
+
+        async def moved(attempt):
+            await execute_query(
+                "UPDATE chunks SET space_id = %s WHERE id = %s", (other, chunk_id), commit=True
+            )
+
+        monkeypatch.setattr(graph_writer, "_backoff", moved, raising=False)
+        await write_graph_for_chunk(chunk_id, space_id, [_ent("Alpha")], [])
+
+        assert await _mentions(chunk_id) == 0
+
+
+async def _no_wait(attempt: int) -> None:
+    return None
