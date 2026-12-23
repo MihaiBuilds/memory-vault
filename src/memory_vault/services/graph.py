@@ -65,19 +65,21 @@ async def merge_entities(winner_id: UUID | str, loser_id: UUID | str) -> dict[st
     async with pool.connection() as conn:
         async with conn.transaction():
             # The space row first, then the entity rows: the lock order shared
-            # with the graph writer and `delete_space` (see
-            # extraction/graph_writer.py). A merge of two entities that nothing
-            # else uses could otherwise deadlock with a space delete whose
-            # cascade visits the same two rows in the opposite order. An
-            # entity never changes space, so reading it before the lock is
-            # safe. Only the winner's space is locked: if the loser is in
-            # another space the merge is refused below before anything is
-            # written, so it needs no lock.
+            # with the graph writer, the purge and `delete_space` (see
+            # extraction/graph_writer.py). FOR NO KEY UPDATE makes a merge, a
+            # graph write and a purge in one space take turns, so they never
+            # hold entity rows of the space at the same time; another space
+            # does not wait. A space delete, whose cascade visits the same rows
+            # in an order of its own, is always before or after it. An entity
+            # never changes space, so reading it before the lock is safe. Only
+            # the winner's space is locked: if the loser is in another space
+            # the merge is refused below before anything is written, so it
+            # needs no lock.
             cur = await conn.execute("SELECT space_id FROM entities WHERE id = %s", (winner_id,))
             first = await cur.fetchone()
             if first is not None:
                 await conn.execute(
-                    "SELECT id FROM memory_spaces WHERE id = %s FOR KEY SHARE",
+                    "SELECT id FROM memory_spaces WHERE id = %s FOR NO KEY UPDATE",
                     (first["space_id"],),
                 )
 

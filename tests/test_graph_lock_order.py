@@ -10,9 +10,9 @@ counted the space as unused.
 
 The fixed order is: the space row first, then entity rows. `delete_space` takes
 the space row FOR UPDATE; `write_graph_for_chunk` and `merge_entities` take it
-FOR KEY SHARE before touching any entity. Those two modes conflict, and
-KEY SHARE does not conflict with KEY SHARE, so writers still don't wait for
-each other.
+FOR NO KEY UPDATE before touching any entity. Both modes conflict with FOR NO
+KEY UPDATE, so a delete is always before or after them. Two of them in one
+space take turns too; that is tested in `test_graph_writes_take_turns`.
 
 The writer also checks, under a lock on the chunk row, that the memory is still
 in the space it was given. So a writer here always has its chunk in the space
@@ -339,12 +339,14 @@ class TestWriterAndDeleteDoNotDeadlock:
         )
 
 
-class TestWritersDoNotWaitForEachOther:
-    async def test_a_writer_is_not_blocked_by_another_writer_holding_the_space(self, scene, caplog):
+class TestAStoredMemoryDoesNotWaitForAWriter:
+    async def test_a_writer_is_not_blocked_by_a_session_that_only_needs_the_space_to_exist(
+        self, scene, caplog
+    ):
         """
-        KEY SHARE does not conflict with KEY SHARE. This is why taking the space
-        row first does not make two graph writers more likely to deadlock, or
-        queue behind one another.
+        FOR KEY SHARE is what a foreign-key check takes on the space row when a
+        memory is stored or moved. It does not conflict with the writer's
+        FOR NO KEY UPDATE, so those do not queue behind a graph write.
         """
         a_id = await _space("lk-ww-a")
         chunk_id = await _chunk(a_id)

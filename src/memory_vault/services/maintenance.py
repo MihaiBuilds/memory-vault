@@ -101,13 +101,17 @@ async def _purge_once(older_than_days: int) -> dict[str, int]:
     Entities in a space that lost no memory are left alone.
 
     Locks, in the order written down in `extraction.graph_writer` (space, then
-    memory, then entities by id), so that it does not deadlock with a graph
-    write, a move, a merge or a space delete:
+    memory, then entities by id), so that it takes turns with a graph write, a
+    merge and a space delete, and does not deadlock with a move:
 
-    1. The rows of the spaces that hold something to purge, FOR KEY SHARE, in id
-       order. A graph write takes the same lock in the same mode and the two do
-       not wait for each other. `delete_space` takes it FOR UPDATE, so a delete
-       of the space waits for this purge, and then finds the space empty.
+    1. The rows of the spaces that hold something to purge, FOR NO KEY UPDATE,
+       in id order. A graph write and a merge take the same lock in the same
+       mode, so in one of these spaces the purge and they run one after the
+       other, and nothing waits in a space that has nothing to purge. A
+       purge of several spaces holds them all until it ends, and the id order
+       keeps two purges from waiting for each other. `delete_space` takes the
+       row FOR UPDATE, so a delete of the space waits for this purge, and then
+       finds the space empty.
     2. The memory rows, FOR UPDATE. A graph write or a move holds its memory
        row FOR NO KEY UPDATE and these conflict: the purge waits for it, then
        looks again, and a memory that moved out meanwhile is left alone. A
@@ -115,20 +119,23 @@ async def _purge_once(older_than_days: int) -> dict[str, int]:
     3. The entities that nothing outside those memories uses, FOR UPDATE, in id
        order, before any memory is deleted. Deleting a memory removes its
        mention rows, and `merge_entities` locks entities and then touches
-       mention rows: a purge that held mention rows while waiting for an
-       entity could wait on a merge that waits on it. Locked first, the purge
-       never waits for an entity while holding a mention row.
+       mention rows. A merge and a graph write in one of these spaces are
+       already held back by step 1, but locking the entities before the mention
+       rows are touched keeps the same order for a path that holds entity rows
+       without the space row. Locked first, the purge never waits for an
+       entity while holding a mention row.
     4. The memories are deleted, and then the entities that are still not in
        use, checked again by a statement of its own (see
-       `_DELETE_UNUSED_ENTITIES_SQL`). An entity that a write used while the
-       purge waited is in use again and stays. A write that reaches an entity
-       the purge holds waits, and when the purge has deleted it the write
-       creates it again.
+       `_DELETE_UNUSED_ENTITIES_SQL`). An entity that something used while the
+       purge waited is in use again and stays. A graph write in one of these
+       spaces waits for this purge at step 1; when the purge is over it finds
+       the entities it removed gone and creates them again.
 
-    One cycle remains: the delete of a memory removes its mention rows in an
-    order of its own, and `merge_entities` updates mention rows in another, so
-    a merge that touches several of the same rows can end one of the two with a
-    deadlock error. `purge_forgotten_memories` runs the whole purge again then.
+    A move of a purgeable memory meets the purge at the memory row (step 2),
+    before either touches its mention rows. The retry in
+    `purge_forgotten_memories` is a safety net: if Postgres ends this try with
+    a deadlock error, from a lock order that is not written down here, the
+    whole purge runs again in a new transaction.
     """
     pool = await db.get_pool()
     async with pool.connection() as conn:
@@ -139,7 +146,7 @@ async def _purge_once(older_than_days: int) -> dict[str, int]:
                 return {"purged": 0, "entities_removed": 0}
 
             await conn.execute(
-                "SELECT id FROM memory_spaces WHERE id = ANY(%s) ORDER BY id FOR KEY SHARE",
+                "SELECT id FROM memory_spaces WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE",
                 (space_ids,),
             )
 

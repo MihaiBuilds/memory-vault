@@ -30,14 +30,19 @@ logger = logging.getLogger(__name__)
 #
 # Why each step is there:
 #
-# - Space row. `delete_space` locks it FOR UPDATE and only then looks at
-#   entities, so it is always first. A graph write takes it FOR KEY SHARE. The
-#   two modes conflict, so a write and a delete never hold entity rows at the
-#   same time, which rules out a deadlock between them. Two writers do not
-#   conflict (KEY SHARE does not conflict with KEY SHARE), so they do not wait
-#   for each other. It also closes a lost-write race: a write that updates an
-#   existing entity touches no space row, so without this lock its mention
-#   could commit just after the delete counted the space as unused.
+# - Space row. A graph write, an entity merge and a purge take it FOR NO KEY
+#   UPDATE, and `delete_space` takes it FOR UPDATE and only then looks at
+#   entities. Both modes conflict with FOR NO KEY UPDATE. So in one space these
+#   paths take turns: the second one waits at this row, before it holds any
+#   entity row, and two of them never hold entity rows of the space at the same
+#   time. That rules out a cycle between them over entity rows, however late
+#   an entity they both need shows up. A delete is always first or last, never
+#   in between. Other spaces do not wait. Neither does storing a memory or
+#   moving one into the space: their foreign-key check takes the row FOR KEY
+#   SHARE, which FOR NO KEY UPDATE does not conflict with. The lock also closes
+#   a lost-write race: a write that updates an existing entity touches no space
+#   row, so without it its mention could commit just after the delete counted
+#   the space as unused.
 # - Chunk row. The write takes it FOR NO KEY UPDATE, and only if the chunk is
 #   still in the space the extraction was started for. `move_chunk` locks the
 #   same row the same way before it changes `space_id`, so a move cannot slip in
@@ -51,39 +56,38 @@ logger = logging.getLogger(__name__)
 #   does not conflict with the move. The row comes before every entity row so
 #   that the move, which never locks entities, cannot be part of a cycle.
 # - Existing entities, by id. `merge_entities` locks its two entities in id
-#   order. A writer that took the same rows in any other order could deadlock
-#   with it, so the writer locks every entity it names that already exists
-#   with one `ORDER BY id FOR NO KEY UPDATE` before it inserts anything.
-# - New entities, by (lower(name), type). Two writers that insert the same new
-#   names in opposite order wait for each other's uncommitted rows and
-#   deadlock; every writer inserts in the same sorted order, so one of them
-#   waits and then goes on.
-#
-# This order makes a deadlock between writers rare. It does not rule it out.
-# One cycle remains: a writer looks for existing entities and finds none, so
-# it holds no entity lock; another session then commits a new entity X; a
-# second writer finds X, locks it as existing, and goes on to insert a name A
-# that sorts before X. The first writer inserts A and waits for X, which the
-# second holds, and the second waits for A, which the first has inserted. The
-# existing rows are locked before the first insert, but a row that appears
-# after that lookup is locked in the insert loop, after A. So the whole write
-# is tried again when Postgres ends one of the two with a deadlock error (up to
-# MAX_TRIES tries in all, each in a new transaction that repeats every check
-# above), and only then is the failure logged and the memory kept without links.
+#   order. The writer locks every entity it names that already exists with one
+#   `ORDER BY id FOR NO KEY UPDATE` before it inserts anything, in the same
+#   order. With the space row this is a second line: it keeps the order the
+#   same for any path that holds entity rows without the space row.
+# - New entities, by (lower(name), type). Every writer inserts in the same
+#   sorted order, so two writes that name the same new entities never wait for
+#   each other's uncommitted rows in opposite order.
 #
 # A path that deletes entities, such as a purge that removes the ones no memory
-# uses any more, follows the same order: space row FOR KEY SHARE, then its chunk
-# rows, then `SELECT ... ORDER BY id FOR UPDATE` on the entities it will remove
-# and the delete of them, then the rest.
+# uses any more, follows the same order: space rows, then its chunk rows, then
+# `SELECT ... ORDER BY id FOR UPDATE` on the entities it will remove and the
+# delete of them, then the rest.
 #
 # Other paths: `merge_entities` follows steps 1 and 3 (see services/graph.py).
 # `move_chunk` locks the chunk row, then the target space row (the foreign-key
-# check of its update) and then mention and relationship rows; it never locks
-# an entity row, so it cannot hold something the delete's cascade needs while
-# waiting for one (see services/spaces.py). The writer takes the space row
-# before the chunk row and `move_chunk` the other way round, but the only thing
-# `move_chunk` waits for on a space row is a delete, and a delete never waits
-# for a chunk row, so there is no cycle.
+# check of its update, FOR KEY SHARE) and then mention and relationship rows; it
+# never locks an entity row and never takes a space row in a mode that conflicts
+# with the one above, so the only thing it can wait for on a space row is a
+# delete (see services/spaces.py). The writer takes the space row before the
+# chunk row and `move_chunk` the other way round, but a delete never waits for a
+# chunk row, so there is no cycle.
+#
+# The retry is a safety net, not the plan. A write that Postgres ends with a
+# deadlock error is tried again as a whole (up to MAX_TRIES tries in all, each
+# in a new transaction that repeats every check above), and only then is the
+# failure logged and the memory kept without links. The paths above take turns
+# in a space, so no deadlock among them is known; the retry is for a lock order
+# that is not written down here, such as a path added later or a session that
+# does not belong to the application. One place the order does not cover is
+# the mention rows that a merge updates and a move deletes: a merge and a move
+# of a memory that mentions the merged entities reach them in orders of their
+# own. Neither of those two is tried again.
 
 
 async def _lock_existing_entities(conn, space_id: int, ordered: list[Entity]) -> None:
@@ -169,7 +173,7 @@ async def _write_once(
                 #    the space is already gone, a delete committed first and
                 #    there is nothing to attach the entities to.
                 cur = await conn.execute(
-                    "SELECT id FROM memory_spaces WHERE id = %s FOR KEY SHARE",
+                    "SELECT id FROM memory_spaces WHERE id = %s FOR NO KEY UPDATE",
                     (space_id,),
                 )
                 if await cur.fetchone() is None:

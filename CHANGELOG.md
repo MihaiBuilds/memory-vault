@@ -37,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     different order could deadlock, and one of them silently ended with no graph
     links. Entities are now written in a fixed order, and a write that still
     hits a deadlock is tried again, up to three tries.
+  - Graph writes, entity merges and purges in one space now run one after the
+    other, so they no longer end each other with deadlock errors, which could
+    leave a memory without its graph links. Work in other spaces does not wait,
+    and neither does storing a memory or moving one into the space. A purge
+    waits for writes in the spaces it purges from, and writes to those spaces
+    wait until it has finished.
   - Moving a memory to a space that already holds the same text (a forgotten
     copy counts, and so does the same part of the same file) now answers 409
     over REST and a plain message over MCP, instead of a database error. The
