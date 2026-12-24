@@ -1,6 +1,6 @@
 # Memory Vault — Architecture Overview
 
-This document describes the technical architecture of Memory Vault as of **v1.8.1**. It covers the core components, the schema, how clients connect, and the design decisions behind the trade-offs.
+This document describes the technical architecture of Memory Vault as of **v1.8.2**. It covers the core components, the schema, how clients connect, and the design decisions behind the trade-offs.
 
 For user-facing setup and feature docs, see the [README](README.md). For contribution flow, see [CONTRIBUTING.md](CONTRIBUTING.md). For the threat model and security posture, see [SECURITY.md](SECURITY.md).
 

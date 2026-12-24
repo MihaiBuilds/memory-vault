@@ -5,6 +5,103 @@ All notable changes to Memory Vault are documented here.
 The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.2] — 2026-12-24
+
+This release is bug fixes only: search that keeps exact words and codes, chat
+that remembers earlier turns, a health check that answers within seconds, and a
+restore that keeps its vector index. It adds no migration and no new dependency.
+
+Upgrading: we recommend it. In your `docker-compose.yml`, change both
+`memory-vault` image tags to 1.8.2 and keep your other settings. Then add the
+lines below by hand, because a new image tag does not bring them. If you cloned
+the repository and never changed that file, `git pull` does all of it for you.
+
+In the `db` service, next to `command:`:
+
+    shm_size: 1536m
+    restart: unless-stopped
+
+In the `app` service, next to `read_only:`:
+
+    restart: unless-stopped
+
+`shm_size` keeps the vector index when you restore a backup or run `REINDEX`:
+Docker gives a container 64 MB of shared memory, which is too little for a few
+thousand memories or more. Keep it above `maintenance_work_mem` if you raised
+that setting. `restart` starts Memory Vault again after a reboot; port 8000 is
+then open on your network again too. Leave it out if you prefer to start it
+yourself.
+
+Then run `docker compose pull` and `docker compose up -d`. Docker recreates the
+database container because of `shm_size`. Your memories stay in the volume. If
+you use the scheduler, run `docker compose --profile scheduler pull` and
+`docker compose --profile scheduler up -d` instead. If your MCP client runs the
+`memory-vault-mcp` image, change its tag to 1.8.2 too.
+
+If you restored a backup before, check that the vector index is there (README,
+"Backup and restore").
+
+### Changed
+
+- `POST /api/search` answers 422 for a field it does not know and names it. A
+  client that sent extra fields (for example `space` instead of `spaces`) now
+  gets an error instead of a search of every space.
+- MCP `recall` refuses arguments it does not declare, with an error that lists
+  the accepted ones, and refuses a query over 8,000 characters, the same limit
+  as the REST search.
+- The order of search results can change. Exact-word matches move up, and some
+  results that only match by meaning move down or off the first page.
+- `memory-vault token create --expires-in-days` accepts at most 3650.
+- `memory-vault space create` uses the same name check as the API: reserved
+  names are refused, and the name is no longer trimmed.
+- In Browse, "Delete" is now "Forget". The confirm step says that the memory is
+  hidden, not erased, names `memory-vault purge-forgotten`, and stays for 10
+  seconds.
+- Docker: `app` and `db` start again after a reboot or a Docker restart, until
+  you run `docker compose stop` or `down`.
+
+### Fixed
+
+- **Search finds exact words and codes.**
+  - A memory that holds the exact word or code you searched for keeps a place
+    on the first page, even when the meaning search ranks it low.
+  - A question such as "what happened with invoice INV-10432?" finds the memory
+    with the code, also when another word of the question is in no memory or
+    the code comes at the end of a long question.
+  - Results are no longer emptied or cut short when the nearest memories are
+    forgotten or the limit is large. A value given as `ef_search` is used as
+    given.
+- **Recovery after a database outage.**
+  - `/api/health` answers within about 5 seconds when the database is down (it
+    was about 30). It says ok only when a normal request would get a connection,
+    or when every connection is in use and the database answers.
+  - A request that is already waiting, or an app that starts while the database
+    is down, is served within about 2 seconds of the database coming back.
+- **Chat.** Follow-up questions reach the local model together with the earlier
+  turns of the chat. "New chat" while an answer is coming in no longer blanks
+  the page.
+- **Dashboard.** The menu wraps on a phone, so every page can be reached.
+  Forgetting the only memory on the last page of Browse shows the new last page.
+- **Docker.** The database container has 1.5 GB of shared memory, so a restore
+  of a few thousand memories or more keeps the vector index. Before, the index
+  was dropped and only a log line said so.
+- **Command line.** `search --limit` out of range gives a message instead of a
+  traceback. `token list` works again when one token has a far-future expiry.
+- **Space names.** A name ending in a line break was accepted on the first write
+  and could not be deleted. It is now refused. Spaces that already exist keep
+  working; the README says how to rename one.
+
+### Docs
+
+- New README sections: backup and restore, starting at boot, and renaming a
+  space whose name ends in a line break.
+- Corrected setup steps for the least-privilege database roles, and a
+  quick-start upload that works from the host.
+- The chat setup says which LM Studio address to use from Docker. Only Docker
+  Desktop on macOS was tested.
+- Two limits are written down: the meaning search reads about the first 240
+  words of a memory, and importing a changed file again keeps the old parts.
+
 ## [1.8.1] — 2026-12-23
 
 This release is bug fixes only: tighter request checks, a purge that also
