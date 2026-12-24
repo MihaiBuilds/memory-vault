@@ -6,10 +6,14 @@ import logging
 import pytest
 import pytest_asyncio
 
+from memory_vault.api import app as app_module
+from memory_vault.mcp import http_transport
 from memory_vault.mcp import server as mcp_server
 from memory_vault.models.db import execute_query, fetch_all, fetch_one
 from memory_vault.services import spaces
 from memory_vault.services.ingestion import ingest_text
+from tests.test_mcp_http_mount import _LOCAL, STREAMABLE_URL, _client, _sse_json
+from tests.test_mcp_purge_forgotten import _http_session
 
 _SPACE_NAMES = ("list-a", "list-b")
 
@@ -330,3 +334,35 @@ async def test_query_failure_does_not_log_the_error_text(monkeypatch, caplog):
 
     assert "list_memories failed: RuntimeError" in caplog.messages
     assert "list-a" not in caplog.text
+
+
+def _says_to_list_first(description: str) -> bool:
+    text = " ".join(description.lower().split())
+    return "skip or repeat" in text and "list everything first" in text
+
+
+async def test_the_stdio_server_lists_it_as_read_only():
+    tool = {t.name: t for t in await mcp_server.mcp.list_tools()}["list_memories"]
+
+    assert tool.annotations is not None
+    assert tool.annotations.read_only_hint is True
+    assert tool.annotations.destructive_hint is False
+    assert _says_to_list_first(tool.description)
+
+
+async def test_the_http_server_lists_it_as_read_only(monkeypatch, auth_headers):
+    monkeypatch.setenv("MCP_HTTP_ENABLED", "true")
+    app = app_module.create_app()
+
+    async with http_transport.mcp_http_lifespan(app), await _client(app, _LOCAL) as client:
+        session = await _http_session(client, auth_headers)
+        listed = await client.post(
+            STREAMABLE_URL,
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            headers=session,
+        )
+
+    tool = {t["name"]: t for t in _sse_json(listed)["result"]["tools"]}["list_memories"]
+    assert tool["annotations"]["readOnlyHint"] is True
+    assert tool["annotations"]["destructiveHint"] is False
+    assert _says_to_list_first(tool["description"])

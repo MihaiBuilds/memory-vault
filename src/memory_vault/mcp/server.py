@@ -717,7 +717,11 @@ async def move_memory(chunk_id: str, target_space: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-@mcp.tool()
+# Read-only, for the same reason as PURGE_FORGOTTEN_ANNOTATIONS above.
+LIST_MEMORIES_ANNOTATIONS = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
+
+
+@mcp.tool(annotations=LIST_MEMORIES_ANNOTATIONS)
 async def list_memories(
     space: str | None = None,
     limit: int = 50,
@@ -731,6 +735,10 @@ async def list_memories(
 
     Use this to browse or audit a space. `recall` ranks by relevance to a
     query, so it cannot list everything a space holds. Nothing is changed.
+
+    If memories are added or forgotten between two pages, `offset` shifts and
+    the listing can skip or repeat some. List everything first, then make
+    changes.
 
     Args:
         space: Name of the space to list. Omit to list all spaces. An unknown
