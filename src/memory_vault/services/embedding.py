@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 MODEL_NAME = settings.embedding_model
 
 _ONNX_FILE = "onnx/model.onnx"
+_CONFIG_FILES = {"allow_patterns": ["*.json"], "ignore_patterns": ["onnx/*", "openvino/*"]}
 _SUPPORTED_MODULES = {"Transformer", "Pooling", "Normalize"}
 _TOKEN_EMBEDDINGS = ("last_hidden_state", "token_embeddings")
 
@@ -49,7 +50,8 @@ def _model_dir(name: str) -> Path:
     repo = name if "/" in name else f"sentence-transformers/{name}"
     try:
         # Cache first, so a model that is already here loads without the network.
-        cached = Path(snapshot_download(repo, local_files_only=True))
+        # Without the patterns, the files we never fetch make it count as incomplete.
+        cached = Path(snapshot_download(repo, local_files_only=True, **_CONFIG_FILES))
         if (cached / _ONNX_FILE).is_file():
             return cached
     except LocalEntryNotFoundError:
@@ -59,11 +61,7 @@ def _model_dir(name: str) -> Path:
     # another give different vectors without any error. The ONNX file goes last
     # because the check above reads its presence as "this snapshot is complete".
     try:
-        snapshot = Path(
-            snapshot_download(
-                repo, allow_patterns=["*.json"], ignore_patterns=["onnx/*", "openvino/*"]
-            )
-        )
+        snapshot = Path(snapshot_download(repo, **_CONFIG_FILES))
         hf_hub_download(repo, _ONNX_FILE, revision=snapshot.name)
     except RemoteEntryNotFoundError as exc:
         raise UnsupportedEmbeddingModelError(

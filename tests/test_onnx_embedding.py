@@ -157,6 +157,33 @@ def test_a_local_model_without_an_onnx_file_is_refused(local_model):
         embedding._OnnxModel(str(local_model))
 
 
+def test_the_cached_model_loads_without_the_hub(monkeypatch):
+    """huggingface_hub knows this cache is partial: the repo has files we never fetch."""
+    import huggingface_hub
+    from huggingface_hub.errors import CachedRepoTreeNotFoundError
+
+    name = "sentence-transformers/all-MiniLM-L6-v2"
+    cached = embedding._model_dir(name)
+    try:
+        listed = {f.path for f in huggingface_hub.get_cached_repo_tree(name)}
+    except CachedRepoTreeNotFoundError:
+        # A cache from an older huggingface_hub has no file list; this adds it.
+        huggingface_hub.snapshot_download(name, allow_patterns=["*.json"])
+        cached = embedding._model_dir(name)
+        listed = {f.path for f in huggingface_hub.get_cached_repo_tree(name)}
+    assert any(not (cached / path).exists() for path in listed)
+
+    real, lookups = huggingface_hub.snapshot_download, []
+
+    def snapshot_download(*args, **kwargs):
+        lookups.append(kwargs.get("local_files_only", False))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    assert embedding._model_dir(name) == cached
+    assert lookups == [True]
+
+
 class TestDownloads:
     """The Hugging Face cache an upgraded install already has holds no ONNX file."""
 

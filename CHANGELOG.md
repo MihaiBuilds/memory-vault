@@ -48,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is embedded, so that first use needs a network connection.
   `SENTENCE_TRANSFORMERS_HOME` is no longer read; use `HF_HOME` to move the
   model cache. onnxruntime's own telemetry, which is on by default, is turned
-  off. Closes #33.
+  off. Intel Macs can no longer install Memory Vault without Docker, because
+  onnxruntime publishes no build for them. Closes #33.
 
 ### Fixed
 
