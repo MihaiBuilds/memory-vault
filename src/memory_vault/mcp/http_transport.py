@@ -164,13 +164,13 @@ def build_mcp_http_app() -> TransportRouter:
     # module builds the tool registry and pulls in the embedding stack, which
     # is wasted work for the common case where the transport is disabled.
     from mcp.server.auth.settings import AuthSettings
-    from mcp.server.mcpserver import MCPServer
     from mcp.server.transport_security import TransportSecuritySettings
 
     from memory_vault.mcp.auth import MCP_SCOPE, DatabaseTokenVerifier
     from memory_vault.mcp.server import (
         LIST_MEMORIES_ANNOTATIONS,
         PURGE_FORGOTTEN_ANNOTATIONS,
+        _MemoryVaultServer,
         forget,
         list_memories,
         memory_status,
@@ -183,11 +183,13 @@ def build_mcp_http_app() -> TransportRouter:
 
     public_url = env_str("MCP_HTTP_PUBLIC_URL", _DEFAULT_PUBLIC_URL)
 
-    # A second MCPServer over the same tools. Auth settings are fixed at
+    # A second server over the same tools. Auth settings are fixed at
     # construction and the stdio instance is built at import without them, so
     # the HTTP surface needs its own instance rather than mutating the one
-    # every existing stdio client depends on.
-    http_server = MCPServer(
+    # every existing stdio client depends on. It has to be the same class as
+    # the stdio one: the check for unknown arguments lives there, so a plain
+    # `MCPServer` would skip it.
+    http_server = _MemoryVaultServer(
         stdio_server.name,
         version=stdio_server.version,
         token_verifier=DatabaseTokenVerifier(),

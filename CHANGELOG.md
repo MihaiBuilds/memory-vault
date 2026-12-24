@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   damaged, extraction is turned off with one log message at that point, and
   memories are still saved. Part of #33.
 
+- **MCP over HTTP refuses unknown arguments too.** Since 1.8.2, `recall`
+  refuses an argument it does not know, but only over stdio. Over HTTP,
+  `recall(space=...)` still searched every space without a warning. Both
+  transports now use the same check.
+
 ## [1.8.2] — 2026-12-24
 
 This release is bug fixes only: search that keeps exact words and codes, chat

@@ -13,9 +13,13 @@ import pytest
 from mcp.client import Client
 
 from memory_vault import config
+from memory_vault.api import app as app_module
 from memory_vault.api import schemas
 from memory_vault.api.routers import search as search_router
+from memory_vault.mcp import http_transport
 from memory_vault.mcp import server as mcp_server
+from tests.test_mcp_http_mount import _LOCAL, STREAMABLE_URL, _client, _sse_json
+from tests.test_mcp_purge_forgotten import _http_session
 
 
 async def _call(tool: str, arguments: dict):
@@ -71,6 +75,52 @@ class TestUnknownArguments:
         result = await _call("memory_status", {})
 
         assert result.is_error is False
+
+
+async def _call_over_http(monkeypatch, auth_headers, tool: str, arguments: dict) -> dict:
+    monkeypatch.setenv("MCP_HTTP_ENABLED", "true")
+    app = app_module.create_app()
+
+    async with http_transport.mcp_http_lifespan(app), await _client(app, _LOCAL) as client:
+        session = await _http_session(client, auth_headers)
+        reply = await client.post(
+            STREAMABLE_URL,
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            },
+            headers=session,
+        )
+
+    assert reply.status_code == 200
+    return _sse_json(reply)["result"]
+
+
+class TestUnknownArgumentsOverHttp:
+    async def test_space_instead_of_spaces_is_refused(self, monkeypatch, auth_headers):
+        await mcp_server.remember(text="a note about Ada Lovelace", space="default")
+
+        result = await _call_over_http(
+            monkeypatch, auth_headers, "recall", {"query": "Ada", "space": "SECRET-VALUE-123"}
+        )
+
+        assert result["isError"] is True
+        text = result["content"][0]["text"]
+        assert "`spaces`" in text
+        assert "Ada Lovelace" not in text, "no results may come back"
+        assert "SECRET-VALUE-123" not in text
+
+    async def test_spaces_still_works_over_http(self, monkeypatch, auth_headers):
+        await mcp_server.remember(text="a note about Ada Lovelace", space="default")
+
+        result = await _call_over_http(
+            monkeypatch, auth_headers, "recall", {"query": "Ada", "spaces": ["default"]}
+        )
+
+        assert not result.get("isError")
+        assert "Ada Lovelace" in result["content"][0]["text"]
 
 
 class TestQueryLength:
