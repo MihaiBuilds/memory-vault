@@ -5,11 +5,13 @@ Exposes memory search, storage, and management to Claude Desktop and Claude Code
 via the Model Context Protocol (stdio transport).
 
 Tools:
-    recall         — search memory with hybrid search (vector + full-text + RRF)
-    remember       — store a new memory
-    forget         — soft-delete a memory chunk
+    recall          — search memory with hybrid search (vector + full-text + RRF)
+    remember        — store a new memory
+    forget          — soft-delete a memory chunk
     purge_forgotten — count forgotten memories a purge would delete (deletes nothing)
-    memory_status  — system health + statistics
+    move_memory     — move a memory into another space
+    list_memories   — list the memories in a space, with short previews
+    memory_status   — system health + statistics
 
 Resources:
     memory://spaces — list of memory spaces
@@ -53,6 +55,7 @@ from memory_vault.models.db import (  # noqa: E402
     health_check,
     init_pool,
 )
+from memory_vault.services.chunks import list_chunk_rows, parse_metadata  # noqa: E402
 from memory_vault.services.embedding import MODEL_NAME, embed  # noqa: E402
 from memory_vault.services.ingestion import _run_extraction  # noqa: E402
 from memory_vault.services.maintenance import (  # noqa: E402
@@ -707,6 +710,119 @@ async def move_memory(chunk_id: str, target_space: str) -> str:
             "message": f"Memory moved from '{result['from_space']}' to '{target_space}'.",
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# Tool: list_memories
+# ---------------------------------------------------------------------------
+
+
+# Read-only, for the same reason as PURGE_FORGOTTEN_ANNOTATIONS above.
+LIST_MEMORIES_ANNOTATIONS = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
+
+
+@mcp.tool(annotations=LIST_MEMORIES_ANNOTATIONS)
+async def list_memories(
+    space: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    sort: str = "recent",
+    include_forgotten: bool = False,
+    preview_chars: int = 200,
+) -> str:
+    """
+    List stored memories, one page at a time, with a short preview of each.
+
+    Use this to browse or audit a space. `recall` ranks by relevance to a
+    query, so it cannot list everything a space holds. Nothing is changed.
+
+    If memories are added or forgotten between two pages, `offset` shifts and
+    the listing can skip or repeat some. List everything first, then make
+    changes.
+
+    Args:
+        space: Name of the space to list. Omit to list all spaces. An unknown
+               name returns no rows.
+        limit: Memories per page, 1-200 (default 50).
+        offset: How many memories to skip, 0 or more. Pass the previous
+                response's next_offset to get the next page.
+        sort: "recent" (newest first, the default) or "importance".
+        include_forgotten: Also list forgotten memories (hidden by default).
+        preview_chars: Characters of each memory to return, 1-1000
+                       (default 200). "truncated" says whether it was cut.
+    """
+
+    def error(message: str) -> str:
+        return _dumps({"status": "error", "memories": [], "message": message})
+
+    if not 1 <= limit <= 200:
+        return error("limit must be between 1 and 200.")
+    if offset < 0:
+        return error("offset cannot be negative.")
+    if sort not in ("recent", "importance"):
+        return error("sort must be 'recent' or 'importance'.")
+    if not 1 <= preview_chars <= 1000:
+        return error("preview_chars must be between 1 and 1000.")
+
+    if not await _ensure_db():
+        return _dumps(
+            {"status": "offline", "memories": [], "message": "Database is not available."}
+        )
+
+    try:
+        rows, total = await list_chunk_rows(
+            space=space,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            include_forgotten=include_forgotten,
+        )
+
+        memories = [
+            {
+                "chunk_id": str(r["id"]),
+                "space": r["space"],
+                "created_at": r["created_at"],
+                "importance": float(r["importance"] or 0.0),
+                "source": r["source"],
+                "forgotten": bool(parse_metadata(r["metadata"]).get("forgotten")),
+                "preview": r["content"][:preview_chars],
+                "truncated": len(r["content"]) > preview_chars,
+            }
+            for r in rows
+        ]
+        returned = len(memories)
+
+        # Counts and parameters only — never memory text or space names.
+        logger.info(
+            "list_memories: returned %d of %d (limit=%d offset=%d sort=%s include_forgotten=%s)",
+            returned,
+            total,
+            limit,
+            offset,
+            sort,
+            include_forgotten,
+        )
+
+        return _dumps(
+            {
+                "status": "ok",
+                "space": space,
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "returned": returned,
+                "next_offset": offset + returned if offset + returned < total else None,
+                "memories": memories,
+            },
+            indent=2,
+        )
+
+    except Exception as e:
+        # The exception type only: a database error's text can echo parameter
+        # values, such as the space name.
+        logger.error("list_memories failed: %s", type(e).__name__)
+        return error(str(e))
 
 
 # ---------------------------------------------------------------------------

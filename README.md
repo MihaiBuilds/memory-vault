@@ -195,7 +195,7 @@ Three things are deliberate about this stack:
 
 ## MCP Integration (Claude Desktop & Claude Code)
 
-Memory Vault exposes six tools via the [Model Context Protocol](https://modelcontextprotocol.io/) so Claude can read and write memories during any conversation.
+Memory Vault exposes seven tools via the [Model Context Protocol](https://modelcontextprotocol.io/) so Claude can read and write memories during any conversation.
 
 ### Tools
 
@@ -206,6 +206,7 @@ Memory Vault exposes six tools via the [Model Context Protocol](https://modelcon
 | `forget` | Soft-delete a memory by chunk ID |
 | `purge_forgotten` | Count the forgotten memories a purge would delete, and give the command. **Deletes nothing** |
 | `move_memory` | Move a memory to another space, rebuilding its graph entries |
+| `list_memories` | List the memories in a space, newest or most important first, with paging and short previews (read-only) |
 | `memory_status` | Database health, chunk counts, embedding model info |
 
 **`purge_forgotten` deletes nothing.** An agent can be steered by text inside a
@@ -221,7 +222,7 @@ docker compose exec app memory-vault purge-forgotten --older-than <days>
 ```
 
 A purge is permanent, and there is no command to restore a forgotten memory
-today: un-forgetting a memory means editing the database by hand; its text can still be read over REST with `include_forgotten=true`.
+today: un-forgetting a memory means editing the database by hand; its text can still be read over REST, and over MCP with `list_memories` (up to 1,000 characters of each), with `include_forgotten=true`.
 
 The tool's reply tells the agent not to run the command and to show it to you.
 That is guidance, not a control: nothing stops an agent that has a shell. If
@@ -656,7 +657,7 @@ Six pages:
 
 ### Forgetting a memory
 
-On the Browse page, **Forget** asks once more ("Forget? It is hidden, not erased."). A forgotten memory is hidden from search, chat and the lists, but its text stays in the database (and in any backup made earlier, even after a purge), and over the REST API it can still be read with `include_forgotten=true`. To remove forgotten memories for good, run the purge command:
+On the Browse page, **Forget** asks once more ("Forget? It is hidden, not erased."). A forgotten memory is hidden from search, chat and the lists, but its text stays in the database (and in any backup made earlier, even after a purge), and it can still be read over the REST API, and over MCP with `list_memories` (up to 1,000 characters of each), with `include_forgotten=true`. To remove forgotten memories for good, run the purge command:
 
 ```bash
 docker compose exec app memory-vault purge-forgotten

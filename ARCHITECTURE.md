@@ -271,6 +271,7 @@ Memory Vault's MCP server exposes Memory Vault to Claude Desktop and Claude Code
 | `forget` | `(chunk_id: str)` — soft-delete |
 | `purge_forgotten` | `(older_than_days=30)` — counts the forgotten memories a purge would delete and returns the CLI command; deletes nothing |
 | `move_memory` | `(chunk_id, target_space)` — move a memory to another space |
+| `list_memories` | `(space: str = None, limit=50, offset=0, sort="recent", include_forgotten=False, preview_chars=200)` — list memories page by page with short previews; read-only |
 | `memory_status` | `()` — DB health, chunk count, spaces breakdown |
 
 ### Resources

@@ -176,6 +176,13 @@ class TestFollowUpDocs:
         assert "docker compose exec app memory-vault purge-forgotten --older-than <days>" in text
         assert "blocking `memory-vault purge-forgotten`" in text
 
+    def test_the_docs_say_list_memories_can_show_forgotten_text(self):
+        readme = re.sub(r"\s+", " ", self.readme)
+        assert "no command to list forgotten memories" not in self.threat
+        assert "`list_memories`" in self.threat
+        assert "`include_forgotten`" in self.threat
+        assert readme.count("over MCP with `list_memories`") == 2
+
     def test_no_text_still_says_mcp_can_purge(self):
         for name in ("README.md", "docs/threat-model.md"):
             text = re.sub(r"\s+", " ", (REPO / name).read_text())

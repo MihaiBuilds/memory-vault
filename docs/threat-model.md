@@ -128,7 +128,9 @@ and writes every space. Do not use spaces to separate different people's data.
 **Content-based attacks on the LLM.** Text stored in memory is retrieved and
 placed into LLM prompts. Memory Vault does not detect or neutralise prompt
 injection. If you ingest untrusted content, that content can influence what the
-model does when it is later recalled.
+model does when it is later recalled or listed. The MCP tool `list_memories`,
+like `recall`, puts stored text in front of the model, and with
+`include_forgotten` set that includes forgotten text.
 
 **Malicious LLM output rendered in the dashboard.** Chat answers are plain text
 rendered by React, with no HTML or JS execution path. If a future feature renders
@@ -192,8 +194,10 @@ up`), and it does nothing until you add a schedule.
     give an agent a shell, block that command in its own permission settings.
   - An agent steered by injected text can `forget` good memories, call
     `purge_forgotten` with 0 days, and ask you to run the command it returns.
-    You see a count, not which memories match, and no shell is needed. There is
-    no command to list forgotten memories or to preview a purge today.
+    You see a count, not which memories match, and no shell is needed.
+    `list_memories` with `include_forgotten` set shows which memories are
+    forgotten, but not when each one was, and there is no command to preview a
+    purge today.
 - **A hung statement.** Every connection the scheduler opens gives up on a
   statement after 10 minutes, so one hung operation cannot hold the loop for
   good. The limit is set on the connection and does not cover a dead network
