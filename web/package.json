@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",
-    "@tanstack/react-query-devtools": "^5.108.7",
     "cytoscape": "^3.35.1",
     "cytoscape-cose-bilkent": "^4.1.0",
     "react": "^19.3.1",
@@ -22,7 +21,6 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@tailwindcss/postcss": "^4.3.5",
-    "@types/cytoscape": "^3.31.0",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
