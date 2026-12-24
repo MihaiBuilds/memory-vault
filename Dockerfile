@@ -4,7 +4,9 @@
 # ---------------------------------------------------------------------------
 # Stage 1 — build the React dashboard
 # ---------------------------------------------------------------------------
-FROM node:26-slim AS web-builder
+# Only static files leave this stage, so it runs on the build machine's own
+# platform. Under emulation npm ci crashed for the v1.8.2 arm64 image.
+FROM --platform=$BUILDPLATFORM node:26-slim AS web-builder
 
 WORKDIR /web
 

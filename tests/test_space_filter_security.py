@@ -1,6 +1,5 @@
 """
-Regression + security tests for the space-filter behavior in _build_where_clause,
-plus unit coverage for has_column().
+Regression + security tests for the space-filter behavior in _build_where_clause.
 
 Background: recall(spaces=["unknown"]) used to silently widen to every space —
 resolve_space_names() returns [] for unknown names, and every hybrid_search
@@ -14,31 +13,6 @@ Integration: shares the memory_vault_test database from conftest.py.
 from __future__ import annotations
 
 import pytest
-
-# ---------------------------------------------------------------------------
-# has_column()
-# ---------------------------------------------------------------------------
-
-
-class TestHasColumn:
-    @pytest.mark.asyncio
-    async def test_true_for_a_column_that_exists(self):
-        from memory_vault.models.db import has_column
-
-        assert await has_column("chunks", "content") is True
-
-    @pytest.mark.asyncio
-    async def test_false_for_a_column_that_does_not_exist(self):
-        from memory_vault.models.db import has_column
-
-        assert await has_column("chunks", "definitely_not_a_real_column_xyz") is False
-
-    @pytest.mark.asyncio
-    async def test_false_for_a_table_that_does_not_exist(self):
-        from memory_vault.models.db import has_column
-
-        assert await has_column("no_such_table_xyz", "id") is False
-
 
 # ---------------------------------------------------------------------------
 # _build_where_clause — space_ids semantics

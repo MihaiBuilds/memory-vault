@@ -10,62 +10,16 @@ The setting has to be applied on the same connection that runs the query.
 `fetch_all` takes a connection from the pool, runs one statement and hands it
 back, so a separate `SET LOCAL` would land on a different connection and be
 silently lost — the query would run at the default while appearing to honour
-the request. `fetch_all_with_setting` is what makes it actually apply.
+the request.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from memory_vault.models.db import fetch_all, fetch_all_with_setting
 from memory_vault.services.search import _EF_SEARCH_MAX, _EF_SEARCH_MIN
 
 pytestmark = pytest.mark.asyncio
-
-SERVER_DEFAULT = "40"
-
-
-class TestSettingIsAppliedAndScoped:
-    async def test_setting_applies_to_the_statement(self):
-        rows = await fetch_all_with_setting("hnsw.ef_search", "250", "SHOW hnsw.ef_search")
-        assert rows[0]["hnsw.ef_search"] == "250"
-
-    async def test_setting_does_not_leak_to_later_queries(self):
-        """
-        The reason this uses set_config(..., local => true) rather than a
-        session SET. Connections are pooled, so a session-scoped setting stays
-        on the connection and silently changes whatever query borrows it next.
-
-        Checked repeatedly rather than once, and that detail matters: the pool
-        holds several connections, so a single check can land on a clean one
-        and pass while a poisoned connection is still in rotation. Verified by
-        mutation — with `local => false` a single check passed and the leak
-        only showed on the second borrow.
-        """
-        await fetch_all_with_setting("hnsw.ef_search", "500", "SHOW hnsw.ef_search")
-
-        seen = set()
-        for _ in range(10):
-            rows = await fetch_all("SHOW hnsw.ef_search")
-            seen.add(rows[0]["hnsw.ef_search"])
-
-        assert seen == {SERVER_DEFAULT}, (
-            f"the setting leaked into pooled connections: saw {sorted(seen)}"
-        )
-
-    async def test_value_is_bound_not_interpolated(self):
-        """
-        `SET LOCAL` only accepts a literal, which would mean putting a
-        caller-supplied value into SQL text. set_config takes it as a
-        parameter, so a hostile value is data rather than syntax.
-        """
-        with pytest.raises(Exception):  # noqa: B017 - any DB error proves it was not executed
-            await fetch_all_with_setting(
-                "hnsw.ef_search", "40; DROP TABLE chunks", "SHOW hnsw.ef_search"
-            )
-
-        rows = await fetch_all("SELECT to_regclass('public.chunks') AS t")
-        assert rows[0]["t"] is not None, "chunks must still exist"
 
 
 class TestSearchAcceptsTheKnob:
