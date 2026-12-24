@@ -78,7 +78,7 @@ RUN set -e; \
     python -I -c "import memory_vault.cli"; \
     python -I -c "import memory_vault.scheduler.loop"; \
     python -I -c "import memory_vault.api.server"; \
-    python -I -c "import memory_vault.extraction.spacy_extractor as m; assert m._SPACY_READY, 'the spaCy model did not load'"; \
+    python -I -c "import memory_vault.extraction.spacy_extractor as m; assert m._get_nlp() is not None, 'the spaCy model did not load'"; \
     rm -f /tmp/import-check.log*
 
 # Download the embedding model at BUILD time. Without this the first request

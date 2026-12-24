@@ -321,7 +321,7 @@ Once configured, Claude will have access to the memory tools. Try:
 ### Troubleshooting
 
 - **`ModuleNotFoundError` on startup** — the virtual environment isn't installed; re-run `uv sync` (or `pip install -e .`) in the repo directory.
-- **`OSError: [E050]` on startup** — the spaCy language model isn't installed; re-run `python -m spacy download en_core_web_sm`.
+- **`spaCy model 'en_core_web_sm' not installed` in the logs** — memories are still saved, but without graph entities. Re-run `python -m spacy download en_core_web_sm`.
 - **Server shows `failed` in Claude Code** — run `claude --debug mcp` to see the server's error output.
 - **Tools not available in Claude Code despite server connecting** — confirm `memory-vault` is listed in `enabledMcpjsonServers` in `~/.claude/settings.json`.
 - **Connection refused with Docker running** — use `DB_HOST: "127.0.0.1"` instead of `"localhost"`.

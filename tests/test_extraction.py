@@ -10,9 +10,9 @@ produces, so mocking would test the mock, not the code.
 from __future__ import annotations
 
 from memory_vault.extraction.spacy_extractor import (
-    _SPACY_READY,
     Entity,
     Relationship,
+    _get_nlp,
     extract_entities,
     extract_relationships,
 )
@@ -32,7 +32,7 @@ def test_text_with_no_entities_returns_empty_list():
 
 
 def test_person_ner_is_captured():
-    assert _SPACY_READY, "spaCy + en_core_web_sm required for this test"
+    assert _get_nlp() is not None, "spaCy + en_core_web_sm required for this test"
     entities = extract_entities("Barack Obama visited Berlin.")
     names_by_type = {(e.name.lower(), e.type) for e in entities}
     assert ("barack obama", "Person") in names_by_type
