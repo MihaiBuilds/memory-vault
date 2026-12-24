@@ -323,7 +323,7 @@ API_IMPORTS = [
     "memory_vault.api.server",
 ]
 MCP_IMPORTS = ["memory_vault.mcp.server"]
-SPACY_CHECK = "_SPACY_READY"
+SPACY_CHECK = "assert m._get_nlp() is not None"
 
 
 def _import_check_step(dockerfile: str) -> str:

@@ -8,16 +8,22 @@ Public surface:
 Both are synchronous. Callers in async code should wrap with
 asyncio.to_thread to avoid blocking the event loop.
 
-If spaCy or the en_core_web_sm model is unavailable, both functions
-log a warning once at import and then return empty lists.
+The spaCy pipeline loads on the first extract_entities call that has text, not
+at import. If spaCy or the en_core_web_sm model is missing or fails to load, that
+call logs it once, and extract_entities returns empty lists from then on.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from itertools import combinations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from spacy.language import Language
 
 logger = logging.getLogger(__name__)
 
@@ -50,25 +56,51 @@ class Relationship:
     type: str  # "related_to"; other types reserved for future extraction work
 
 
-# Lazy-loaded module-level spaCy pipeline. None until first call or failed load.
-_nlp = None
-_SPACY_READY = False
+# Shared spaCy pipeline. None until the first call that needs it, and still None
+# afterwards if that failed; _load_attempted tells those apart.
+_nlp: Language | None = None
+_load_attempted = False
 
-try:
-    import spacy
+# Extraction runs in worker threads, so several first calls can arrive at once.
+_load_lock = threading.Lock()
 
-    try:
-        _nlp = spacy.load(SPACY_MODEL)
-        _SPACY_READY = True
-    except OSError:
-        logger.warning(
-            "spaCy model %r not installed; extraction disabled. "
-            "Install with: python -m spacy download %s",
-            SPACY_MODEL,
-            SPACY_MODEL,
-        )
-except ImportError:
-    logger.warning("spaCy not installed; entity extraction disabled")
+
+def _get_nlp() -> Language | None:
+    """Load the pipeline once, on first use. None if that failed.
+
+    Importing spaCy and loading the model takes seconds, and the MCP server
+    imports this module before it can answer `initialize`, so neither may
+    happen at import time.
+    """
+    global _nlp, _load_attempted
+    if _load_attempted:
+        return _nlp
+
+    with _load_lock:
+        if _load_attempted:
+            return _nlp
+        try:
+            import spacy
+
+            _nlp = spacy.load(SPACY_MODEL)
+        except ImportError as exc:
+            logger.warning("spaCy not installed; entity extraction disabled (%s)", exc)
+        except OSError as exc:
+            logger.warning(
+                "spaCy model %r not installed; extraction disabled. "
+                "Install with: python -m spacy download %s (%s)",
+                SPACY_MODEL,
+                SPACY_MODEL,
+                exc,
+            )
+        except Exception:
+            # A damaged model raises ValueError and others. Without this, every
+            # save would repeat the whole load only to fail again.
+            logger.exception("spaCy model %r failed to load; extraction disabled", SPACY_MODEL)
+        # Set last: a reader that skips the lock must never see True before
+        # _nlp has its final value.
+        _load_attempted = True
+        return _nlp
 
 
 def extract_entities(text: str) -> list[Entity]:
@@ -82,10 +114,13 @@ def extract_entities(text: str) -> list[Entity]:
 
     Returned in first-occurrence order. Types: Person, Project, Tool, Concept.
     """
-    if not _SPACY_READY or not text:
+    if not text:
+        return []
+    nlp = _get_nlp()
+    if nlp is None:
         return []
 
-    doc = _nlp(text)
+    doc = nlp(text)
 
     entities: list[Entity] = []
     seen: set[tuple[str, str]] = set()
@@ -155,7 +190,7 @@ def extract_relationships(entities: list[Entity], text: str) -> list[Relationshi
     `text` is accepted but unused — reserved for future directional or
     proximity-based extraction.
     """
-    if not _SPACY_READY or len(entities) < 2:
+    if len(entities) < 2:
         return []
 
     # Use a set of frozensets for dedup against the already-lexicographically-ordered pairs.

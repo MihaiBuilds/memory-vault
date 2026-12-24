@@ -5,6 +5,17 @@ All notable changes to Memory Vault are documented here.
 The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **spaCy loads on first use instead of at import.** The extractor called
+  `spacy.load()` while the module was being imported, so the MCP server and the
+  API paid for it before they could answer anything. The first memory saved
+  after a start now takes that time instead. If spaCy or its model is missing or
+  damaged, extraction is turned off with one log message at that point, and
+  memories are still saved. Part of #33.
+
 ## [1.8.2] — 2026-12-24
 
 This release is bug fixes only: search that keeps exact words and codes, chat
