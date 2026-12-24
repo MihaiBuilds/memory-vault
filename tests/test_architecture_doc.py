@@ -32,6 +32,7 @@ TEXT = (Path(__file__).resolve().parent.parent / "ARCHITECTURE.md").read_text()
         "`purge_forgotten`",
         "deletes nothing",
         "`move_memory`",
+        "`list_memories`",
         "memory-vault warm-index",
         "memory-vault purge-forgotten",
         "memory-vault schedule add / list / remove",
