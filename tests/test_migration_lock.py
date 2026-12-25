@@ -353,23 +353,21 @@ async def test_made_up_names_do_not_make_the_wait_longer(migration, pool, holder
     assert time.monotonic() - started < 4
 
 
-async def test_no_statement_of_the_migration_path_is_prepared(
-    migration, conninfo, holder, monkeypatch
-):
-    """A prepared statement can fail behind a pooler, and waiting repeats them often."""
+async def test_no_statement_of_the_migration_path_is_prepared(migration, conninfo, monkeypatch):
+    """A prepared statement can fail behind a pooler.
+
+    psycopg prepares a statement after five uses, and each file runs the same
+    statements again, so this needs more than five files.
+    """
     monkeypatch.setattr(db_module, "_pool", None)
-    monkeypatch.setattr(db_module, "MIGRATION_RETRY_SECONDS", 0.05, raising=False)
-    monkeypatch.setattr(db_module, "MIGRATION_WAIT_SECONDS", 1, raising=False)
     one = await init_pool(min_size=1, max_size=1, conninfo=conninfo)
     try:
-        migration("001_a.sql", "SELECT 1;")
-        holder.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
-        with pytest.raises(Exception) as info:
-            await run_migrations()
-        assert _give_up_error(info) == "MigrationLockTimeout"
+        for number in range(1, 9):
+            migration(f"{number:03d}_a.sql", "SELECT 1;")
+        await run_migrations()
 
         async with one.connection() as conn:
-            cur = await conn.execute("SELECT statement FROM pg_prepared_statements")
+            cur = await conn.execute("SELECT statement FROM pg_prepared_statements", prepare=False)
             assert await cur.fetchall() == []
     finally:
         await one.close()
