@@ -336,3 +336,34 @@ async def test_the_error_itself_says_nothing_about_the_settings(monkeypatch):
     assert "password authentication failed" not in shown
     assert error.__suppress_context__
     assert db_module._pool is None
+
+
+def test_what_migrate_prints_first_is_written_at_once(tmp_path):
+    """A container joins stdout and stderr as they are written.
+
+    A line that waits in the buffer until the end can then land after the error
+    line, which has to be the last one.
+    """
+    env = {
+        **os.environ,
+        "LOG_FILE": str(tmp_path / "app.jsonl"),
+        "DB_MIGRATION_USER": "no_such_migrator",
+    }
+    env.pop("PYTHONUNBUFFERED", None)
+    process = subprocess.Popen(
+        [sys.executable, "-c", _WRAPPER, "6", "migrate"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    try:
+        first = process.stdout.readline()
+        arrived = time.monotonic()
+        process.wait(timeout=60)
+    finally:
+        process.kill()
+        process.stdout.close()
+
+    assert first.strip() == "Applying migrations as: no_such_migrator"
+    assert time.monotonic() - arrived > 3, "the line arrived only when the command ended"

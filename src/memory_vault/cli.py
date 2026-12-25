@@ -369,7 +369,7 @@ async def _cmd_migrate() -> None:
     # DB_MIGRATION_USER is unset this is the same credential as the runtime
     # one, which is what every single-role deployment already does.
     if settings.db_migration_user:
-        print(f"Applying migrations as: {settings.db_migration_user}")
+        print(f"Applying migrations as: {settings.db_migration_user}", flush=True)
     await init_pool(conninfo=settings.migration_database_url)
     try:
         await run_migrations()
