@@ -14,6 +14,8 @@ from memory_vault.services import spaces
 from memory_vault.services.ingestion import ingest_text
 from tests.test_mcp_http_mount import _LOCAL, STREAMABLE_URL, _client, _sse_json
 from tests.test_mcp_purge_forgotten import _http_session
+from tests.test_mcp_recall_arguments import _call as _call_tool
+from tests.test_mcp_recall_arguments import _call_over_http, _text
 
 _SPACE_NAMES = ("list-a", "list-b")
 
@@ -366,3 +368,57 @@ async def test_the_http_server_lists_it_as_read_only(monkeypatch, auth_headers):
     assert tool["annotations"]["readOnlyHint"] is True
     assert tool["annotations"]["destructiveHint"] is False
     assert _says_to_list_first(tool["description"])
+
+
+_LIST_HINT = "To list one memory space use `space`, a single name."
+_RECALL_HINT = "To filter by memory space use `spaces`, a list of names."
+
+
+async def test_spaces_instead_of_space_is_refused():
+    await _seed("canary-text-7f3a")
+
+    result = await _call_tool("list_memories", {"spaces": ["nope"]})
+
+    assert result.is_error is True
+    text = _text(result)
+    assert _LIST_HINT in text
+    assert "canary-text-7f3a" not in text, "no rows may come back"
+    assert "nope" not in text
+
+
+async def test_spaces_instead_of_space_is_refused_over_http(monkeypatch, auth_headers):
+    await _seed("canary-text-7f3a")
+
+    result = await _call_over_http(monkeypatch, auth_headers, "list_memories", {"spaces": ["nope"]})
+
+    assert result["isError"] is True
+    text = result["content"][0]["text"]
+    assert _LIST_HINT in text
+    assert "canary-text-7f3a" not in text, "no rows may come back"
+    assert "nope" not in text
+
+
+async def test_each_tool_gets_its_own_hint():
+    result = await _call_tool("recall", {"query": "x", "space": "nope"})
+
+    text = _text(result)
+    assert text.endswith(_RECALL_HINT)
+    assert "To list one memory space" not in text
+
+
+async def test_every_documented_argument_is_accepted():
+    await _seed("canary-text-7f3a")
+
+    result = await _call_tool(
+        "list_memories",
+        {
+            "space": "list-a",
+            "limit": 5,
+            "offset": 0,
+            "sort": "recent",
+            "include_forgotten": True,
+            "preview_chars": 50,
+        },
+    )
+
+    assert result.is_error is False

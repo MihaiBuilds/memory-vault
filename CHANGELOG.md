@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A `list_memories` MCP tool.** A read-only, paginated listing of a space's
   memories with a total and short previews (`preview_chars`, default 200),
   giving the same results as `GET /api/chunks`. Forgotten memories are hidden
-  unless `include_forgotten` is set. Available over stdio and HTTP (#304).
+  unless `include_forgotten` is set. Available over stdio and HTTP (#304). It
+  refuses arguments it does not know, as `recall` does.
 
 ### Fixed
 
