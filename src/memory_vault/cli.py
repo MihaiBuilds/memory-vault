@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import sys
 
 from memory_vault.logging_config import configure_logging
+from memory_vault.redaction import redact_secrets
 from memory_vault.services.maintenance import WARM_INDEX_SQL  # noqa: F401  (tests read it from here)
 
 configure_logging()
@@ -35,6 +37,68 @@ MAX_TOKEN_EXPIRY_DAYS = 3650
 # The range of `search --limit`, the same as the REST search and MCP `recall`.
 SEARCH_LIMIT_MIN = 1
 SEARCH_LIMIT_MAX = 50
+
+# What a server says while it cannot take connections yet.
+_STILL_STARTING = re.compile(
+    r"the database system is (starting up|in recovery mode|not yet accepting connections)"
+)
+# What the client says when no server answered at all.
+_NOT_REACHED = re.compile(
+    r"(?i)refused|timeout|timed out|failed to resolve|could not translate|no route|unreachable"
+    r"|no answer"
+)
+
+
+def one_line(value: object) -> str:
+    """Return `value` as one line that is safe to print: no secrets, no control characters."""
+    from memory_vault.scheduler.schedules import printable
+
+    first, *rest = redact_secrets(str(value)).splitlines() or [""]
+    # Continuation lines of an error are indented; a value keeps its own spaces.
+    joined = " ".join([first, *(line.lstrip() for line in rest)])
+    return printable(joined.replace("\t", " "))
+
+
+def _database_error_line(error) -> str:
+    """The last line when the database cannot be used at start.
+
+    Built from the single settings, never from the connection string. The words
+    of the error only decide which settings to name: a server may answer in any
+    language, and then every login setting is named.
+    """
+    prefix = "DB_MIGRATION_" if error.migration_login else "DB_"
+    login = (f"{prefix}USER", f"{prefix}PASSWORD")
+    words = error.server_words
+
+    if _STILL_STARTING.search(words):
+        advice = "The database is still starting. Try again once it is ready."
+    else:
+        if "password authentication failed" in words or "no password supplied" in words:
+            check = login
+        elif re.search(r'database ".*" does not exist', words):
+            check = ("DB_NAME",)
+        elif re.search(r'role ".*" (does not exist|is not permitted to log in)', words):
+            check = login[:1]
+        elif _NOT_REACHED.search(words):
+            check = ("DB_HOST", "DB_PORT")
+        else:
+            check = ("DB_HOST", "DB_PORT", "DB_NAME", *login)
+        listed = ", ".join(check[:-1])
+        advice = f"Check {f'{listed} and ' if listed else ''}{check[-1]}."
+
+    return (
+        f"ERROR: Cannot use the database: host {one_line(error.host)}, port {error.port}, "
+        f"database {one_line(error.database)}, user {one_line(error.user)}. "
+        f"Reason: {one_line(words)} {advice}"
+    )
+
+
+def _fail(line: str) -> None:
+    """End with `line` as the last line of the output."""
+    # What was printed before is still in the buffer when stdout is a pipe.
+    sys.stdout.flush()
+    print(line, file=sys.stderr, flush=True)
+    sys.exit(1)
 
 
 def main() -> None:
@@ -166,6 +230,15 @@ def main() -> None:
         parser.print_help()
         sys.exit(1)
 
+    from memory_vault.models.db import DatabaseUnavailable
+
+    try:
+        _run_command(args, p_token, p_space, p_schedule)
+    except DatabaseUnavailable as exc:
+        _fail(_database_error_line(exc))
+
+
+def _run_command(args, p_token, p_space, p_schedule) -> None:
     if args.command == "migrate":
         asyncio.run(_cmd_migrate())
     elif args.command == "warm-index":
@@ -282,7 +355,12 @@ async def _cmd_purge_forgotten(older_than_days: int) -> None:
 
 async def _cmd_migrate() -> None:
     from memory_vault.config import settings
-    from memory_vault.models.db import close_pool, init_pool, run_migrations
+    from memory_vault.models.db import (
+        MigrationLockTimeout,
+        close_pool,
+        init_pool,
+        run_migrations,
+    )
 
     # Migrations are the only path that needs DDL rights. When
     # DB_MIGRATION_USER is unset this is the same credential as the runtime
@@ -290,7 +368,15 @@ async def _cmd_migrate() -> None:
     if settings.db_migration_user:
         print(f"Applying migrations as: {settings.db_migration_user}")
     await init_pool(conninfo=settings.migration_database_url)
-    await run_migrations()
+    try:
+        await run_migrations()
+    except MigrationLockTimeout as e:
+        await close_pool()
+        who = f" (database process {e.pid})" if e.pid is not None else ""
+        _fail(
+            f"ERROR: Another migration{who} made no progress for {e.seconds} seconds. "
+            "Let it finish or stop it, then start again."
+        )
     await close_pool()
     print("Migrations complete.")
 

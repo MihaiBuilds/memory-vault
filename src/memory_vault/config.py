@@ -5,6 +5,7 @@ All settings in one place. No hardcoded paths. Docker and local both work.
 """
 
 import os
+import re
 from dataclasses import dataclass
 
 from dotenv import load_dotenv
@@ -57,12 +58,29 @@ def env_int(name: str, default: int) -> int:
         ) from None
 
 
+# A whole connection string has a scheme, or sets the password by name.
+_CONNECTION_STRING = re.compile(r"://|password\s*=", re.IGNORECASE)
+
+
+def env_name(name: str, default: str, what: str) -> str:
+    """Read the name of a host or database, refusing a whole connection string.
+
+    Such a value cannot connect, and it usually holds the password, which would
+    then be printed wherever the host or database is named. So it ends the
+    start here, before any connection, and the value is never shown.
+    """
+    value = env_str(name, default)
+    if _CONNECTION_STRING.search(value):
+        raise InvalidSetting(f"{name} must be {what}, not a connection string")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     # Database
-    db_host: str = env_str("DB_HOST", "localhost")
+    db_host: str = env_name("DB_HOST", "localhost", "a host name")
     db_port: int = env_int("DB_PORT", 5432)
-    db_name: str = env_str("DB_NAME", "memory_vault")
+    db_name: str = env_name("DB_NAME", "memory_vault", "a database name")
     db_user: str = env_str("DB_USER", "memory_vault")
     db_password: str = env_str("DB_PASSWORD", "memory_vault")
     # Credentials used only while applying migrations. Unset means "use

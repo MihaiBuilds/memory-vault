@@ -5,24 +5,37 @@ echo "============================================"
 echo "  Memory Vault — starting up"
 echo "============================================"
 
+# A setting that cannot work ends the start here, with the app's own message.
+# The settings are read from the environment by the app's code; none is pasted
+# into the Python source below.
+python -c 'import memory_vault.config'
+
 # Wait for Postgres
 echo "Waiting for database..."
+started=$SECONDS
 for i in $(seq 1 30); do
-    if python -c "
-import socket, sys
+    if python -c '
+import socket
+from memory_vault.config import settings
 s = socket.socket()
 s.settimeout(2)
-try:
-    s.connect(('${DB_HOST:-localhost}', ${DB_PORT:-5432}))
-    s.close()
-except:
-    sys.exit(1)
-" 2>/dev/null; then
+s.connect((settings.db_host, settings.db_port))
+s.close()
+' 2>/dev/null; then
         echo "Database is ready."
         break
     fi
     if [ "$i" -eq 30 ]; then
-        echo "ERROR: Database not reachable after 30 seconds."
+        python -c '
+import sys
+from memory_vault.cli import one_line
+from memory_vault.config import settings
+print(
+    f"ERROR: Database not reachable at host {one_line(settings.db_host)}, "
+    f"port {settings.db_port} after {sys.argv[1]} seconds. Check DB_HOST and DB_PORT.",
+    file=sys.stderr,
+)
+' "$((SECONDS - started))"
         exit 1
     fi
     sleep 1
