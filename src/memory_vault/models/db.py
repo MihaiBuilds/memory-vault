@@ -35,6 +35,9 @@ WAIT_SLICE_SECONDS = 1.0
 # How long one connection attempt may take, for each address it tries. Without
 # a limit of our own psycopg waits 130 seconds, longer than a request does.
 CONNECT_TIMEOUT_SECONDS = 5
+# How long closing waits for the pool's own tasks. A connection attempt that
+# gets no answer would otherwise hold up the end of a command.
+CLOSE_TIMEOUT_SECONDS = 1.0
 
 
 def connect_limit() -> dict[str, int]:
@@ -280,7 +283,7 @@ async def close_pool() -> None:
     """Gracefully close the connection pool."""
     global _pool
     if _pool is not None:
-        await _pool.close()
+        await _pool.close(timeout=CLOSE_TIMEOUT_SECONDS)
         _pool = None
         logger.info("Connection pool closed")
 

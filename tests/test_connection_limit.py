@@ -15,6 +15,7 @@ from dataclasses import replace
 import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
+from psycopg_pool import PoolTimeout
 
 import memory_vault.models.db as db_module
 import memory_vault.scheduler.loop as loop_module
@@ -128,3 +129,23 @@ async def test_a_silent_first_address_does_not_keep_a_good_second_one_waiting(si
         assert time.monotonic() - began < 8
     finally:
         await opened.close()
+
+
+async def test_closing_does_not_wait_out_an_attempt_that_is_still_running(silent, monkeypatch):
+    """With a silent first address the pool can still be trying when a command is done."""
+    monkeypatch.setattr(db_module, "_pool", None)
+    pool = await init_pool(min_size=1, max_size=4)
+    await pool.wait()
+    pool.conninfo = _to(silent)
+    held = []
+    # Once nothing is free the pool starts one more, which gets no answer.
+    with pytest.raises(PoolTimeout):
+        while True:
+            held.append(await pool.getconn(timeout=0.3))
+    for connection in held:
+        await pool.putconn(connection)
+    began = time.monotonic()
+
+    await db_module.close_pool()
+
+    assert time.monotonic() - began < 2
