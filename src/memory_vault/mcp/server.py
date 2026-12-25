@@ -174,9 +174,16 @@ def _budget_results(results: list[dict], max_tokens: int) -> tuple[list[dict], b
 # ---------------------------------------------------------------------------
 
 # Tools that refuse an argument they do not declare. The SDK ignores extra
-# arguments, so `recall(space=...)` would search every space without a word.
-# Filled in below, after the tool is defined, from its own signature.
+# arguments, so `recall(space=...)` would search every space, and
+# `list_memories(spaces=...)` would list every space, without a word.
+# Filled in below, after each tool is defined, from its own signature.
 _STRICT_TOOL_ARGUMENTS: dict[str, frozenset[str]] = {}
+
+# Last sentence of that error. The two tools name their space argument differently.
+_ARGUMENT_HINTS: dict[str, str] = {
+    "recall": "To filter by memory space use `spaces`, a list of names.",
+    "list_memories": "To list one memory space use `space`, a single name.",
+}
 
 
 class _MemoryVaultServer(MCPServer):
@@ -196,7 +203,7 @@ class _MemoryVaultServer(MCPServer):
                     f"Error executing tool {name}: unknown argument(s): "
                     f"{', '.join(repr(k[:40]) for k in unknown[:5])}. "
                     f"Accepted arguments: {', '.join(sorted(allowed))}. "
-                    "To filter by memory space use `spaces`, a list of names."
+                    f"{_ARGUMENT_HINTS[name]}"
                 )
         return await super().call_tool(name, arguments, context)
 
@@ -823,6 +830,9 @@ async def list_memories(
         # values, such as the space name.
         logger.error("list_memories failed: %s", type(e).__name__)
         return error(str(e))
+
+
+_STRICT_TOOL_ARGUMENTS["list_memories"] = frozenset(inspect.signature(list_memories).parameters)
 
 
 # ---------------------------------------------------------------------------
