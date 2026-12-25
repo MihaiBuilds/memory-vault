@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import re
 import sys
 
@@ -259,9 +260,7 @@ def _run_command(args, p_token, p_space, p_schedule) -> None:
 
         mcp_main()
     elif args.command == "api":
-        from memory_vault.api.server import main as api_main
-
-        api_main()
+        _cmd_api()
     elif args.command == "token":
         if not args.token_cmd:
             p_token.print_help()
@@ -285,6 +284,21 @@ def _run_command(args, p_token, p_space, p_schedule) -> None:
         from memory_vault.diagnose import cli_diagnose
 
         cli_diagnose(Path(args.out_dir) if args.out_dir else None)
+
+
+def _cmd_api() -> None:
+    """Serve the API. A database that can't be used at start ends like elsewhere."""
+    from memory_vault.api.server import main as api_main
+    from memory_vault.models import db
+
+    # Uvicorn would log such a start as a traceback and a line of its own.
+    logging.getLogger("uvicorn.error").addFilter(lambda _record: db.start_failure is None)
+    try:
+        api_main()
+    except SystemExit:
+        if db.start_failure is None:
+            raise
+        raise db.start_failure from None
 
 
 async def _cmd_warm_index() -> None:

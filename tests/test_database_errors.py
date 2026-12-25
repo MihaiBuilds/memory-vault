@@ -18,6 +18,8 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
 import uuid
 from contextlib import suppress
 
@@ -25,6 +27,7 @@ import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
+import memory_vault.cli as cli
 import memory_vault.models.db as db_module
 from memory_vault.config import settings
 from memory_vault.models.db import init_pool
@@ -229,11 +232,213 @@ def test_other_commands_end_with_the_same_line(tmp_path, command):
     _nothing_shows_the_marker(done)
 
 
-def test_a_url_in_a_setting_is_hidden_in_the_line(tmp_path):
-    done = _run(tmp_path, "status", DB_USER=f"someone://a:{MARKER}@b")
+@pytest.mark.parametrize(
+    "value", [f"someone://a:{MARKER}@b", f"someone:{MARKER}@db"], ids=["url", "login-at-host"]
+)
+@pytest.mark.parametrize(
+    "name,command",
+    [
+        ("DB_HOST", "status"),
+        ("DB_NAME", "status"),
+        ("DB_USER", "status"),
+        ("DB_USER", "api"),
+        ("DB_USER", "scheduler"),
+        ("DB_MIGRATION_USER", "migrate"),
+        ("DB_USER", "diagnose"),
+        ("DB_MIGRATION_USER", "diagnose"),
+    ],
+)
+def test_a_password_in_a_setting_is_nowhere_in_the_output(tmp_path, name, command, value):
+    out_dir = tmp_path / "bundle"
+    out_dir.mkdir()
+    extra = ("--out-dir", str(out_dir)) if command == "diagnose" else ()
 
-    assert "user [redacted]." in _last_line(done)
-    assert MARKER not in done.stderr.rstrip("\n").split("\n")[-1]
+    done = _run(tmp_path, command, *extra, **{name: value})
+
+    assert done.returncode != 0
+    assert "not a connection string" in done.stderr.rstrip("\n").split("\n")[-1]
+    assert "Applying migrations as" not in done.stdout
+    _nothing_shows_the_marker(done)
+    # No bundle is written, so there is no env.txt that could hold the value.
+    assert list(out_dir.iterdir()) == []
+
+
+def test_the_line_hides_a_url_in_one_of_its_values():
+    error = db_module.DatabaseUnavailable(
+        "timeout",
+        server_words="no answer from the database server",
+        migration_login=False,
+    )
+    error.user = f"someone://a:{MARKER}@b"
+
+    line = cli._database_error_line(error)
+
+    assert "user [redacted]." in line
+    assert MARKER not in line
+
+
+@pytest.fixture
+def role_with_an_at_sign():
+    """A real login whose name holds an `@`, as some hosted servers name theirs."""
+    name, password = f"name{uuid.uuid4().hex[:8]}@server", "pw@with:signs/in"
+    with psycopg.connect(settings.database_url, autocommit=True) as conn:
+        conn.execute(f"CREATE ROLE \"{name}\" LOGIN PASSWORD '{password}'")
+        conn.execute(f'GRANT pg_read_all_data TO "{name}"')
+        try:
+            yield name, password
+        finally:
+            conn.execute(f'DROP ROLE "{name}"')
+
+
+def test_a_user_name_with_an_at_sign_connects(tmp_path, role_with_an_at_sign):
+    name, password = role_with_an_at_sign
+
+    done = _run(tmp_path, "status", DB_USER=name, DB_PASSWORD=password)
+
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert "Database: healthy" in done.stdout
+
+
+def test_a_migration_user_name_with_an_at_sign_connects(tmp_path, role_with_an_at_sign):
+    name, password = role_with_an_at_sign
+
+    done = _run(tmp_path, "migrate", DB_MIGRATION_USER=name, DB_MIGRATION_PASSWORD=password)
+
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert f"Applying migrations as: {name}" in done.stdout
+
+
+# ---------------------------------------------------------------------------
+# `memory-vault api` run directly
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "env,check",
+    [
+        ({"DB_PASSWORD": PASSWORD}, "Check DB_USER and DB_PASSWORD."),
+        ({"DB_NAME": "no_such_database"}, "Check DB_NAME."),
+        ({"DB_HOST": "127.0.0.1", "DB_PORT": "1"}, "Check DB_HOST and DB_PORT."),
+    ],
+    ids=["password", "database", "unreachable"],
+)
+def test_the_api_ends_with_one_error_line(tmp_path, env, check):
+    done = _run(tmp_path, "api", API_HOST="127.0.0.1", API_PORT=str(_free_port()), **env)
+
+    assert _check(_last_line(done)) == check
+    everything = (done.stdout + done.stderr).splitlines()
+    assert [x for x in everything if x.startswith("ERROR")] == [_last_line(done)]
+    assert "Traceback" not in done.stdout + done.stderr + done.log
+    _nothing_shows_the_marker(done)
+
+
+def test_the_api_still_says_why_its_port_cannot_be_used(tmp_path):
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+
+        done = _run(tmp_path, "api", API_HOST="127.0.0.1", API_PORT=str(taken.getsockname()[1]))
+
+    # Uvicorn's own exit code for a start that failed.
+    assert done.returncode == 3
+    assert "address already in use" in done.stderr.lower()
+    assert "Cannot use the database" not in done.stderr
+
+
+class Cable:
+    """A TCP path to the test database that can be pulled and put back."""
+
+    def __init__(self) -> None:
+        self.pulled = False
+        self.open: list[socket.socket] = []
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(32)
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def pull(self) -> None:
+        self.pulled = True
+        for end in self.open:
+            with suppress(OSError):
+                end.shutdown(socket.SHUT_RDWR)
+
+    def close(self) -> None:
+        self.pull()
+        self.listener.close()
+
+    def _accept(self) -> None:
+        with suppress(OSError):
+            while True:
+                client, _ = self.listener.accept()
+                if self.pulled:
+                    client.close()
+                    continue
+                server = socket.create_connection((settings.db_host, settings.db_port))
+                self.open += [client, server]
+                for pair in ((client, server), (server, client)):
+                    threading.Thread(target=self._copy, args=pair, daemon=True).start()
+
+    @staticmethod
+    def _copy(source: socket.socket, target: socket.socket) -> None:
+        with suppress(OSError):
+            while data := source.recv(65536):
+                target.sendall(data)
+        with suppress(OSError):
+            target.shutdown(socket.SHUT_RDWR)
+
+
+def _status_of(url: str) -> int | None:
+    try:
+        with urllib.request.urlopen(url, timeout=60) as answer:
+            return answer.status
+    except urllib.error.HTTPError as answer:
+        return answer.code
+    except OSError:
+        return None
+
+
+def test_a_running_api_answers_503_while_the_database_is_away(tmp_path):
+    cable, port = Cable(), _free_port()
+    env = {
+        **os.environ,
+        "LOG_FILE": str(tmp_path / "app.jsonl"),
+        "DB_HOST": "127.0.0.1",
+        "DB_PORT": str(cable.port),
+        "API_HOST": "127.0.0.1",
+        "API_PORT": str(port),
+        "API_AUTH_ENABLED": "false",
+    }
+    process = subprocess.Popen(
+        [sys.executable, "-c", _WRAPPER, "2", "api"],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    base = f"http://127.0.0.1:{port}/api"
+    try:
+        deadline = time.monotonic() + 60
+        while _status_of(f"{base}/health") != 200:
+            assert process.poll() is None and time.monotonic() < deadline
+            time.sleep(0.2)
+
+        cable.pull()
+        assert _status_of(f"{base}/spaces") == 503
+        # The health route reuses its database answer for a few seconds.
+        deadline = time.monotonic() + 30
+        while _status_of(f"{base}/health") != 503:
+            assert process.poll() is None and time.monotonic() < deadline
+            time.sleep(0.5)
+
+        cable.pulled = False
+        deadline = time.monotonic() + 60
+        while _status_of(f"{base}/spaces") != 200:
+            assert process.poll() is None and time.monotonic() < deadline
+            time.sleep(0.2)
+    finally:
+        process.kill()
+        process.wait()
+        cable.close()
 
 
 def test_nothing_listening_names_host_and_port(tmp_path):

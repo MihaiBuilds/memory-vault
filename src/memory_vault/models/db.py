@@ -162,6 +162,10 @@ class _CountingPool(AsyncConnectionPool):
 
 _pool: AsyncConnectionPool | None = None
 
+# Set when the pool could not be opened because the database can't be used.
+# `memory-vault api` reads it: uvicorn does not pass the error on.
+start_failure: DatabaseUnavailable | None = None
+
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
 
@@ -189,9 +193,10 @@ async def init_pool(
     constructs and opens a fresh pool rather than returning the failed
     one from the module-level cache.
     """
-    global _pool
+    global _pool, start_failure
     if _pool is not None:
         return _pool
+    start_failure = None
 
     connect_errors: list[Exception] = []
     pool = _CountingPool(
@@ -227,15 +232,16 @@ async def init_pool(
         _pool = None
         if not isinstance(exc, PoolTimeout):
             raise
-        # `from None`: no traceback of ours may show the driver's error.
-        raise DatabaseUnavailable(
+        start_failure = DatabaseUnavailable(
             str(exc),
             server_words=str(connect_errors[0])
             if connect_errors
             else "no answer from the database server",
             migration_login=bool(settings.db_migration_user)
             and conninfo == settings.migration_database_url,
-        ) from None
+        )
+        # `from None`: no traceback of ours may show the driver's error.
+        raise start_failure from None
 
     return _pool
 
