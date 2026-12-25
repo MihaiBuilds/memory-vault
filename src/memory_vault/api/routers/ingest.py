@@ -207,6 +207,7 @@ async def _spool_upload(
 
     written = 0
     tmp_path: str | None = None
+    rejection: str | None = None
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
             tmp_path = tmp.name
@@ -216,12 +217,16 @@ async def _spool_upload(
                     break
                 written += len(blob)
                 if written > MAX_UPLOAD_BYTES:
-                    Path(tmp_path).unlink(missing_ok=True)
-                    return None, 0, _TOO_LARGE
+                    rejection = _TOO_LARGE
+                    break
                 if written > remaining_budget:
-                    Path(tmp_path).unlink(missing_ok=True)
-                    return None, 0, _BATCH_FULL
+                    rejection = _BATCH_FULL
+                    break
                 tmp.write(blob)
+        # Removed only once it is closed: Windows refuses to delete an open file.
+        if rejection:
+            Path(tmp_path).unlink(missing_ok=True)
+            return None, 0, rejection
     except OSError:
         if tmp_path:
             Path(tmp_path).unlink(missing_ok=True)

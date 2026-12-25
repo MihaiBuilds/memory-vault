@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -32,17 +33,25 @@ def _rules() -> list[str]:
     return [ln for ln in lines if not re.match(r"^\s*(#|$)", ln)]
 
 
-def _hits(text: str) -> list[str]:
-    """Everything the gate would report for `text`, one entry per match."""
-    found: list[str] = []
-    for rule in _rules():
-        done = subprocess.run(  # nosec B603 B607 — fixed argv, no shell, test-only
-            ["grep", "-Eoi", "--", rule],
+def _grep(flags: str, rule: str, text: str) -> subprocess.CompletedProcess[str]:
+    """Run grep with the rule in a file: Git Bash's grep drops backslashes from arguments."""
+    with tempfile.TemporaryDirectory() as folder:
+        rule_file = Path(folder) / "rule"
+        rule_file.write_text(rule + "\n", encoding="utf-8", newline="\n")
+        return subprocess.run(  # nosec B603 B607 — fixed argv, no shell, test-only
+            ["grep", flags, "-f", rule_file.as_posix()],
             input=text,
             capture_output=True,
             text=True,
             timeout=30,
         )
+
+
+def _hits(text: str) -> list[str]:
+    """Everything the gate would report for `text`, one entry per match."""
+    found: list[str] = []
+    for rule in _rules():
+        done = _grep("-Eoi", rule, text)
         assert done.returncode in (0, 1), f"grep rejected {rule!r}: {done.stderr}"
         found.extend(done.stdout.splitlines())
     return found
@@ -94,13 +103,7 @@ def test_a_url_is_not_mistaken_for_a_home_path(sample):
 
 def test_every_pattern_is_a_valid_regex_for_grep():
     for rule in _rules():
-        done = subprocess.run(  # nosec B603 B607 — fixed argv, no shell, test-only
-            ["grep", "-Eq", "--", rule],
-            input="",
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        done = _grep("-Eq", rule, "")
         assert done.returncode in (0, 1), f"invalid pattern {rule!r}"
 
 

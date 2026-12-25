@@ -27,6 +27,8 @@ cap, and ten thousand tiny ones pass a byte cap.
 
 from __future__ import annotations
 
+import tempfile
+
 import pytest
 
 from memory_vault.api.routers.ingest import (
@@ -300,6 +302,17 @@ class TestLimits:
         result = r.json()["files"][0]
         assert result["stored"] is False
         assert "limit" in result["error"].lower()
+
+    async def test_a_refused_file_leaves_no_temp_file(
+        self, client, auth_headers, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        big = b"x" * (MAX_UPLOAD_BYTES + 1024)
+
+        r = await _post(client, auth_headers, [_file("huge.md", big)], space="bl5")
+
+        assert r.json()["files"][0]["stored"] is False
+        assert list(tmp_path.iterdir()) == []
 
     async def test_one_oversized_file_does_not_stop_the_others(self, client, auth_headers):
         big = b"x" * (MAX_UPLOAD_BYTES + 1024)
