@@ -186,7 +186,8 @@ def test_a_wrong_database_name_is_shown_and_named(tmp_path):
 
     line = _last_line(done)
     assert "database no_such_database," in line
-    assert 'database "no_such_database" does not exist' in line
+    # Postgres ends its words without a full stop; the line adds one.
+    assert 'database "no_such_database" does not exist. Check ' in line
     assert _check(line) == "Check DB_NAME."
 
 

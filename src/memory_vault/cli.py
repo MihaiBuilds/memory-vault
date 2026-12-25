@@ -86,10 +86,13 @@ def _database_error_line(error) -> str:
         listed = ", ".join(check[:-1])
         advice = f"Check {f'{listed} and ' if listed else ''}{check[-1]}."
 
+    reason = one_line(words)
+    if not reason.endswith((".", "!", "?")):
+        reason += "."
     return (
         f"ERROR: Cannot use the database: host {one_line(error.host)}, port {error.port}, "
         f"database {one_line(error.database)}, user {one_line(error.user)}. "
-        f"Reason: {one_line(words)} {advice}"
+        f"Reason: {reason} {advice}"
     )
 
 
