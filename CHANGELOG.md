@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   damaged, extraction is turned off with one log message at that point, and
   memories are still saved. Part of #33.
 
+- **MCP over HTTP refuses unknown arguments too.** Since 1.8.2, `recall`
+  refuses an argument it does not know, but only over stdio. Over HTTP,
+  `recall(space=...)` still searched every space without a warning. Both
+  transports now use the same check.
+
 - **An oversized file in a batch upload gets the right message on Windows.**
   The file was refused, but the reply said "Could not read the uploaded file."
   instead of naming the size limit, because Windows does not delete a file that
