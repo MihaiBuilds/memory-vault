@@ -50,6 +50,11 @@ updates:
       - dependencies
     commit-message:
       prefix: "deps(web)"
+    # Our lint tools don't support TypeScript 7 yet. Minor and patch updates
+    # still arrive; the major upgrade is a deliberate, manual step.
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       web-deps:
         patterns: ["*"]
