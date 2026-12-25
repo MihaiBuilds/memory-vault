@@ -37,8 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waits and says so.
 - A wrong database password, name, user or port is named in the last line of
   the log.
-- A whole connection string in `DB_HOST` or `DB_NAME` is refused at once with a
-  clear message.
+- A whole connection string, or a `user:password@host` value, in `DB_HOST`,
+  `DB_NAME`, `DB_USER` or `DB_MIGRATION_USER` is refused at once with a clear
+  message. A user name such as `name@server` works as before.
 - A connection attempt that takes longer than 5 seconds per address is ended
   and tried again. For a slow server, set `PGCONNECT_TIMEOUT`.
 - The Docker health check follows `API_PORT`.

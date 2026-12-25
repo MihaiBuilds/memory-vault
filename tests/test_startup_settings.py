@@ -63,6 +63,8 @@ def _import_config(tmp_path, **env: str):
     [
         ("DB_HOST", "DB_HOST must be a host name, not a connection string"),
         ("DB_NAME", "DB_NAME must be a database name, not a connection string"),
+        ("DB_USER", "DB_USER must be a user name, not a connection string"),
+        ("DB_MIGRATION_USER", "DB_MIGRATION_USER must be a user name, not a connection string"),
     ],
 )
 def test_a_connection_string_is_refused_and_not_shown(tmp_path, name, message, value):
@@ -82,10 +84,40 @@ def test_a_connection_string_is_refused_and_not_shown(tmp_path, name, message, v
         ("DB_HOST", "fe80::1"),
         ("DB_NAME", "password_vault"),
         ("DB_NAME", "my password"),
+        # A user name with only an `@` works today and keeps working.
+        ("DB_USER", "name@server"),
+        ("DB_MIGRATION_USER", "name@server"),
+        ("DB_USER", "first.last@example.com"),
+        ("DB_HOST", "@name"),
     ],
 )
 def test_an_ordinary_name_is_accepted(tmp_path, name, value):
     assert _import_config(tmp_path, **{name: value}).returncode == 0
+
+
+# A login and a host in one value, without a scheme in front.
+LOGIN_AT_HOST = [
+    f"someone:{MARKER}@db",
+    f"someone:{MARKER}@db:5432/vault",
+    f"someone:p@{MARKER}@db",
+    f"someone:/{MARKER}@db",
+    f"someone:a:{MARKER}@db",
+    f"someone:p w {MARKER}@db",
+    f"someone:@{MARKER}@db",
+    f"name@server:{MARKER}@db",
+]
+
+
+@pytest.mark.parametrize("value", LOGIN_AT_HOST)
+@pytest.mark.parametrize("name", ["DB_HOST", "DB_NAME", "DB_USER", "DB_MIGRATION_USER"])
+def test_a_password_in_front_of_a_host_is_refused_and_not_shown(tmp_path, name, value):
+    done = _import_config(tmp_path, **{name: value})
+
+    assert done.returncode != 0
+    last = done.stderr.strip().splitlines()[-1]
+    assert f"{name} must be a" in last
+    assert last.endswith("not a connection string")
+    assert MARKER not in done.stdout + done.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -133,9 +165,10 @@ def test_the_start_stops_at_once_on_a_port_that_is_not_a_number(tmp_path, port):
 
 
 @needs_bash
-@pytest.mark.parametrize("name", ["DB_HOST", "DB_NAME"])
-def test_the_start_stops_at_once_on_a_connection_string(tmp_path, name):
-    done, calls = _start(tmp_path, **{name: CONNECTION_STRINGS[2]})
+@pytest.mark.parametrize("value", [CONNECTION_STRINGS[2], LOGIN_AT_HOST[1]])
+@pytest.mark.parametrize("name", ["DB_HOST", "DB_NAME", "DB_USER", "DB_MIGRATION_USER"])
+def test_the_start_stops_at_once_on_a_connection_string(tmp_path, name, value):
+    done, calls = _start(tmp_path, **{name: value})
 
     assert done.returncode != 0
     assert "not a connection string" in _last(done)

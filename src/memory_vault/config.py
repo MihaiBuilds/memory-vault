@@ -58,21 +58,27 @@ def env_int(name: str, default: int) -> int:
         ) from None
 
 
-# A whole connection string has a scheme, or sets the password by name.
-_CONNECTION_STRING = re.compile(r"://|password\s*=", re.IGNORECASE)
+# A whole connection string has a scheme, sets the password by name, or has a
+# login in front of a host, `name:password@`. A password may hold any
+# character. A name with only an `@`, such as `name@server`, is none of these.
+_CONNECTION_STRING = re.compile(r"://|password\s*=|[^\s:/@]+:.+@", re.IGNORECASE | re.DOTALL)
+
+
+def refuse_connection_string(name: str, value: str | None, what: str) -> str | None:
+    """Return `value`, unless it is a connection string instead of a name.
+
+    Such a value cannot connect, and it usually holds the password, which would
+    then be printed wherever the setting is named. So it ends the start here,
+    before any connection, and the value is never shown.
+    """
+    if value and _CONNECTION_STRING.search(value):
+        raise InvalidSetting(f"{name} must be {what}, not a connection string")
+    return value
 
 
 def env_name(name: str, default: str, what: str) -> str:
-    """Read the name of a host or database, refusing a whole connection string.
-
-    Such a value cannot connect, and it usually holds the password, which would
-    then be printed wherever the host or database is named. So it ends the
-    start here, before any connection, and the value is never shown.
-    """
-    value = env_str(name, default)
-    if _CONNECTION_STRING.search(value):
-        raise InvalidSetting(f"{name} must be {what}, not a connection string")
-    return value
+    """Read the name of a host, database or user. An empty value counts as unset."""
+    return refuse_connection_string(name, env_str(name, default), what)
 
 
 @dataclass(frozen=True)
@@ -81,13 +87,16 @@ class Settings:
     db_host: str = env_name("DB_HOST", "localhost", "a host name")
     db_port: int = env_int("DB_PORT", 5432)
     db_name: str = env_name("DB_NAME", "memory_vault", "a database name")
-    db_user: str = env_str("DB_USER", "memory_vault")
+    db_user: str = env_name("DB_USER", "memory_vault", "a user name")
     db_password: str = env_str("DB_PASSWORD", "memory_vault")
     # Credentials used only while applying migrations. Unset means "use
     # DB_USER" — the single-credential setup every existing deployment has.
     # Setting them lets the runtime role drop DDL rights without stopping
     # migrations from running at start-up.
-    db_migration_user: str | None = os.getenv("DB_MIGRATION_USER") or None
+    db_migration_user: str | None = (
+        refuse_connection_string("DB_MIGRATION_USER", os.getenv("DB_MIGRATION_USER"), "a user name")
+        or None
+    )
     db_migration_password: str | None = os.getenv("DB_MIGRATION_PASSWORD") or None
 
     # API
