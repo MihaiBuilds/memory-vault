@@ -29,9 +29,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   control or non-ASCII characters.
 - Dependency updates: `fastapi` ≥0.168.3, `uvicorn` ≥0.58.0,
   `python-multipart` ≥0.0.37, `psycopg-pool` ≥3.3.4.
+- `POST /api/ingest/files` lists the files in upload order and judges each one
+  by itself. A file that is already stored under the same name is counted in
+  the new `files_unchanged` and has `stored: false`. Each file has its own
+  `chunks_created`.
+- `memory-vault status` and `space list` no longer count forgotten memories;
+  `status` shows them on a line of their own. Searches from the command line
+  count in the search statistics; their text is not stored.
 
 ### Fixed
 
+- A file upload answers 503 when the database cannot be reached, instead of
+  400. In a batch, the file's `error` says so.
+- A 500 answer carries `X-Request-ID`, and so does its line in the log.
+- MCP `recall` shows more results when the first memory is long.
+- An entity in the graph keeps the spelling it was first stored with.
+- The README says that MCP over HTTP serves the tools only.
 - A space name that does not exist is named in the answer (`unknown_spaces`)
   instead of being ignored in silence.
 - The text "null" no longer reads every space in `recall` or `list_memories`.

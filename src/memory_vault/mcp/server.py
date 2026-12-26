@@ -127,44 +127,37 @@ def _truncate_to_tokens(text: str, max_tokens: int) -> str:
 
 def _budget_results(results: list[dict], max_tokens: int) -> tuple[list[dict], bool]:
     """
-    Fit results within a token budget.
-    Top results get full content (up to 60% budget), rest get truncated.
-    """
-    if not results:
-        return results, False
+    Fit results within a token budget, which the total never goes over.
 
+    Each result costs its content plus 40 tokens for its other fields. Results
+    are whole until 60% of the budget is used, then short previews. A result
+    that others follow takes at most 60% of the budget; the last one may use
+    all that is left.
+    """
     budgeted = []
     tokens_used = 0
     full_budget = int(max_tokens * 0.6)
     truncated = False
 
-    for r in results:
+    for position, r in enumerate(results, 1):
         content = r["content"]
-        entry_tokens = _estimate_tokens(content) + 40
+        left = max_tokens - tokens_used
 
-        if tokens_used < full_budget and tokens_used + entry_tokens > max_tokens:
-            # Room by the full-content rule, but this one entry would blow the
-            # whole budget on its own. The first result always satisfies
-            # `tokens_used < full_budget`, so without this a single oversized
-            # memory was admitted whole and the advertised cap meant nothing.
+        if tokens_used < full_budget:
+            allowed = min(left, full_budget) if position < len(results) else left
+            if _estimate_tokens(content) + 40 > allowed:
+                truncated = True
+                content = _truncate_to_tokens(content, allowed - 40)
+        elif len(content) > 200:
             truncated = True
-            r_copy = dict(r)
-            r_copy["content"] = _truncate_to_tokens(content, max_tokens - tokens_used - 40)
-            budgeted.append(r_copy)
-            tokens_used += _estimate_tokens(r_copy["content"]) + 40
-        elif tokens_used < full_budget:
-            budgeted.append(r)
-            tokens_used += entry_tokens
-        elif tokens_used < max_tokens:
-            truncated = True
-            r_copy = dict(r)
-            if len(content) > 200:
-                r_copy["content"] = content[:200] + "... [truncated]"
-            budgeted.append(r_copy)
-            tokens_used += _estimate_tokens(r_copy["content"]) + 40
-        else:
+            content = content[:200] + _TRUNCATION_SUFFIX
+
+        entry_tokens = _estimate_tokens(content) + 40
+        if entry_tokens > left:
             truncated = True
             break
+        budgeted.append(r if content == r["content"] else {**r, "content": content})
+        tokens_used += entry_tokens
 
     return budgeted, truncated
 

@@ -274,19 +274,14 @@ class IngestResponse(BaseModel):
 
 
 class IngestFileResult(BaseModel):
-    """What happened to one file in a batch upload.
-
-    No per-file chunk count: the pipeline accumulates chunks across the batch
-    and does not attribute them per job, so the only honest number is the
-    batch total on the response. Reporting a per-file zero would read as "this
-    file produced nothing" for files that produced plenty.
-    """
+    """What happened to one file in a batch upload."""
 
     filename: str
-    stored: bool
+    stored: bool = Field(description="Whether the file added at least one new memory.")
+    chunks_created: int = Field(default=0, description="How many memories the file added.")
     error: str | None = Field(
         default=None,
-        description="Why this file was not ingested. Absent when it succeeded.",
+        description="Why this file was not ingested. Null when it was, or when it was stored before.",
     )
 
 
@@ -298,8 +293,9 @@ class IngestFilesResponse(BaseModel):
     which one to fix rather than being told the upload failed.
     """
 
-    files: list[IngestFileResult]
+    files: list[IngestFileResult] = Field(description="One entry per file, in upload order.")
     files_succeeded: int
+    files_unchanged: int = Field(description="Files that were stored before under the same name.")
     files_failed: int
     chunks_created: int
     message: str

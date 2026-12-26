@@ -8,6 +8,7 @@ Uses asyncio.PriorityQueue with configurable concurrency.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import uuid
@@ -47,9 +48,14 @@ class IngestionStats:
     errors: list[str] = field(default_factory=list)
 
 
+# Jobs of the same priority are taken in the order they were created.
+_JOB_ORDER = itertools.count()
+
+
 @dataclass(order=True)
 class IngestionJob:
     priority: int
+    sequence: int = field(init=False, default_factory=lambda: next(_JOB_ORDER))
     file_path: str = field(compare=False)
     space_id: int = field(compare=False)
     # What to record as the chunk's source. Uploads read from a temporary file
@@ -57,6 +63,11 @@ class IngestionJob:
     # not a durable identifier — the original filename is. None means "use
     # file_path", which is what CLI and directory ingestion want.
     source_name: str | None = field(default=None, compare=False)
+    # How the job ended, filled in by the pipeline.
+    chunks_created: int = field(default=0, compare=False)
+    only_white_space: bool = field(default=False, compare=False)
+    nothing_to_store: bool = field(default=False, compare=False)
+    error: Exception | None = field(default=None, compare=False)
 
 
 class IngestionPipeline:
@@ -79,7 +90,8 @@ class IngestionPipeline:
         space_id: int,
         priority: Priority = Priority.BATCH,
         source_name: str | None = None,
-    ) -> None:
+    ) -> IngestionJob:
+        """Queue one file. The returned job holds its result after the run."""
         job = IngestionJob(
             priority=priority,
             file_path=file_path,
@@ -88,6 +100,7 @@ class IngestionPipeline:
         )
         self._queue.put_nowait(job)
         self._stats.queued += 1
+        return job
 
     async def start(self) -> None:
         self._running = True
@@ -124,6 +137,7 @@ class IngestionPipeline:
                 await self._process_file(job)
                 self._stats.completed += 1
             except Exception as e:
+                job.error = e
                 self._stats.failed += 1
                 self._stats.errors.append(f"{job.file_path}: {e}")
                 logger.exception("Worker %d failed on %s", worker_id, job.file_path)
@@ -137,6 +151,7 @@ class IngestionPipeline:
 
         raw = Path(file_path).read_text(encoding="utf-8", errors="replace")
         if not raw.strip():
+            job.only_white_space = True
             logger.warning("Skipping empty file: %s", file_path)
             return
 
@@ -148,6 +163,7 @@ class IngestionPipeline:
         raw_chunks = adapter.parse(raw, source_path=job.source_name or file_path)
 
         if not raw_chunks:
+            job.nothing_to_store = True
             logger.warning("No chunks produced from: %s", file_path)
             return
 
@@ -167,6 +183,7 @@ class IngestionPipeline:
                     if chunk_id is not None:
                         inserted.append((chunk_id, chunk.text))
 
+        job.chunks_created = len(inserted)
         self._stats.chunks_created += len(inserted)
 
         # Extraction runs after the chunks are durable, and deliberately
