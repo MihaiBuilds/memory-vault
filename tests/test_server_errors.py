@@ -98,10 +98,7 @@ def logged():
 async def _failing_get(app, headers: dict[bytes, bytes], path: str = "/boom") -> list:
     """The messages of an answer whose application failed."""
     sent: list = []
-    try:
-        await _call(app, path, headers, sent)
-    except RuntimeError:
-        pass
+    await _call(app, path, headers, sent)
     return sent
 
 
