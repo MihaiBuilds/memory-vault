@@ -33,6 +33,7 @@ import httpx
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
+from memory_vault import input_checks
 from memory_vault.api.deps import require_token
 from memory_vault.api.schemas import (
     ChatMessage,
@@ -342,16 +343,22 @@ async def _detect_model(
 
 async def _retrieve_context(
     req: ChatRequest,
-) -> tuple[list[SearchResult], list[ChatMessage], int]:
-    """Run hybrid search + apply token budget. Returns (chunks, trimmed_history, query_ms)."""
-    space_ids = await resolve_space_names(req.spaces) if req.spaces else None
+) -> tuple[list[SearchResult], list[ChatMessage], int, list[str]]:
+    """Run hybrid search + apply token budget.
+
+    Returns (chunks, trimmed_history, query_ms, unknown space names as shown).
+    """
+    space_ids: list[int] | None = None
+    unknown: list[str] = []
+    if req.spaces is not None:
+        space_ids, unknown = await resolve_space_names(req.spaces)
     results, _variations, query_ms = await hybrid_search(
         query_text=req.question,
         space_ids=space_ids,
         limit=req.limit,
     )
     history, results = _apply_token_budget(req.question, req.history, results)
-    return results, history, query_ms
+    return results, history, query_ms, input_checks.shown_names(unknown)
 
 
 def _to_sources(results: list[SearchResult]) -> list[ChatSource]:
@@ -376,8 +383,9 @@ def _to_sources(results: list[SearchResult]) -> list[ChatSource]:
 
 @router.post("/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest) -> ChatResponse:
+    unknown: list[str] = []
     try:
-        results, history, query_ms = await _retrieve_context(req)
+        results, history, query_ms, unknown = await _retrieve_context(req)
 
         if not results:
             return ChatResponse(
@@ -386,6 +394,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
                 model="none",
                 query_time_ms=query_ms,
                 llm_time_ms=0,
+                unknown_spaces=unknown,
             )
 
         context_block = _format_context_block(results)
@@ -461,6 +470,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
                             llm_time_ms=int((time.time() - llm_start) * 1000),
                             status="error",
                             message="LLM returned no message content. Make sure a model is loaded in LM Studio.",
+                            unknown_spaces=unknown,
                         )
                     answer = "\n\n".join(parts)
                 else:
@@ -473,6 +483,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
                             llm_time_ms=int((time.time() - llm_start) * 1000),
                             status="error",
                             message="LLM returned an empty response. Make sure a model is loaded in LM Studio.",
+                            unknown_spaces=unknown,
                         )
                     answer = _strip_thinking(data["choices"][0]["message"]["content"])
 
@@ -488,6 +499,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
                     f"Cannot connect to local LLM at {llm_base}. "
                     "Make sure LM Studio is running and a model is loaded."
                 ),
+                unknown_spaces=unknown,
             )
         except Exception as e:
             return ChatResponse(
@@ -498,6 +510,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
                 llm_time_ms=0,
                 status="error",
                 message=f"LLM error: {e}",
+                unknown_spaces=unknown,
             )
 
         return ChatResponse(
@@ -506,6 +519,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
             model=model_name,
             query_time_ms=query_ms,
             llm_time_ms=int((time.time() - llm_start) * 1000),
+            unknown_spaces=unknown,
         )
 
     except Exception:
@@ -518,6 +532,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
             llm_time_ms=0,
             status="error",
             message="Chat failed. Check server logs.",
+            unknown_spaces=unknown,
         )
 
 
@@ -645,7 +660,7 @@ async def chat_stream(req: ChatRequest):
 
     async def event_stream() -> AsyncGenerator[bytes, None]:
         try:
-            results, history, query_ms = await _retrieve_context(req)
+            results, history, query_ms, unknown = await _retrieve_context(req)
 
             sources = _to_sources(results)
             yield _sse(
@@ -653,6 +668,7 @@ async def chat_stream(req: ChatRequest):
                     "type": "sources",
                     "sources": [s.model_dump(mode="json") for s in sources],
                     "query_time_ms": query_ms,
+                    "unknown_spaces": unknown,
                 }
             )
 

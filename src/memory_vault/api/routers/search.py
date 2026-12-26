@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import field_validator, model_validator
+from pydantic import field_validator
 
+from memory_vault import input_checks
 from memory_vault.api.deps import require_token
 from memory_vault.api.schemas import (
     SearchHit,
@@ -31,34 +32,15 @@ router = APIRouter(prefix="/api", tags=["search"], dependencies=[Depends(require
 
 # The request body, with a lone surrogate in `query` counted as a space.
 #
-# The request model rejects a lone surrogate, and the error it builds echoes the
-# input and cannot be encoded, so the client got a server error. The cleaning runs
-# before that check. The class keeps its name so the API documentation does not
-# change, and this is a comment, not a docstring, so /docs does not show it.
+# The request model rejects a lone surrogate, so the cleaning runs before that
+# check. The class keeps its name so the API documentation does not change, and
+# this is a comment, not a docstring, so /docs does not show it.
 # Text over the length limit is cleaned as a copy cut to one character past the
 # limit, so the work stays bounded, the text is still too long, and the length
 # check answers 422 (the error echo can then be encoded).
-#
-# A field the model does not know is refused, and the error would echo its name
-# and value. Both are replaced before the check, so a lone surrogate in them
-# cannot turn the 422 into a server error either, and a long value is not sent
-# back.
 
 
 class SearchRequest(_SearchRequest):
-    @model_validator(mode="before")
-    @classmethod
-    def _unknown_fields_are_not_echoed(cls, data):
-        if not isinstance(data, dict):
-            return data
-        known = cls.model_fields
-        return {
-            (k if k in known else str(k).encode("utf-8", "replace").decode("utf-8")[:64]): (
-                v if k in known else None
-            )
-            for k, v in data.items()
-        }
-
     @field_validator("query", mode="before")
     @classmethod
     def _lone_surrogates_are_spaces(cls, value):
@@ -72,7 +54,10 @@ class SearchRequest(_SearchRequest):
 @router.post("/search", response_model=SearchResponse)
 async def search(req: SearchRequest) -> SearchResponse:
     """Run hybrid search (vector + full-text + RRF) and return ranked hits."""
-    space_ids = await resolve_space_names(req.spaces) if req.spaces else None
+    space_ids: list[int] | None = None
+    unknown: list[str] = []
+    if req.spaces is not None:
+        space_ids, unknown = await resolve_space_names(req.spaces)
 
     since_dt: datetime | None = None
     if req.since:
@@ -113,6 +98,7 @@ async def search(req: SearchRequest) -> SearchResponse:
         total_results=len(hits),
         query_variations=variations,
         query_time_ms=elapsed_ms,
+        unknown_spaces=input_checks.shown_names(unknown),
     )
 
 

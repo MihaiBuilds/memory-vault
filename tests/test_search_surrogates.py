@@ -209,7 +209,7 @@ class TestChat:
             question="a\ud83dsearch", spaces=None, history=[], limit=5, llm_url=DEAD_LLM
         )
 
-        results, _history, _ms = await _retrieve_context(req)
+        results, _history, _ms, _unknown = await _retrieve_context(req)
 
         assert results
 

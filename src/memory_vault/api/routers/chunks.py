@@ -8,7 +8,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from memory_vault import input_checks
 from memory_vault.api.deps import require_token
+from memory_vault.api.routers import unknown_space
 from memory_vault.api.schemas import (
     ChunkList,
     ChunkMoveRequest,
@@ -44,11 +46,21 @@ async def list_chunks(
         description="Only chunks that mention this knowledge-graph entity.",
     ),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=input_checks.MAX_OFFSET),
     sort: str = Query(default="recent", pattern="^(recent|importance)$"),
     include_forgotten: bool = Query(default=False),
 ) -> ChunkList:
     """List chunks with pagination. Defaults to newest first, active only."""
+    unknown = await unknown_space(space)
+    if unknown:
+        return ChunkList(
+            chunks=[],
+            total=0,
+            limit=limit,
+            offset=offset,
+            unknown_spaces=input_checks.shown_names(unknown),
+        )
+
     rows, total = await list_chunk_rows(
         space=space,
         entity_id=entity_id,

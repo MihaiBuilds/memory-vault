@@ -21,9 +21,9 @@ Resources:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import decimal
 import hashlib
-import inspect
 import json
 import logging
 import sys
@@ -45,7 +45,7 @@ from mcp.server.mcpserver import MCPServer  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from mcp.types import ToolAnnotations  # noqa: E402
 
-from memory_vault import __version__  # noqa: E402
+from memory_vault import __version__, input_checks  # noqa: E402
 from memory_vault.config import QUERY_MAX_LENGTH  # noqa: E402
 from memory_vault.models.db import (  # noqa: E402
     execute_query,
@@ -169,42 +169,95 @@ def _budget_results(results: list[dict], max_tokens: int) -> tuple[list[dict], b
     return budgeted, truncated
 
 
+async def _unknown_space_fields(unknown: list[str]) -> dict:
+    """What an answer adds when a space that was asked for does not exist.
+
+    The lists are cut short, with a count of the rest, so that a long list
+    cannot flood the agent's context. Nothing is added when all are known.
+    """
+    if not unknown:
+        return {}
+    rows = await fetch_all("SELECT name FROM memory_spaces ORDER BY name")
+    available = [r["name"] for r in rows]
+    shown = input_checks.MCP_NAMES_SHOWN
+    return {
+        "unknown_spaces": input_checks.shown_names(unknown[:shown]),
+        "unknown_spaces_more": max(len(unknown) - shown, 0),
+        "available_spaces": available[:shown],
+        "available_spaces_more": max(len(available) - shown, 0),
+    }
+
+
 # ---------------------------------------------------------------------------
 # MCP server instance
 # ---------------------------------------------------------------------------
 
-# Tools that refuse an argument they do not declare. The SDK ignores extra
-# arguments, so `recall(space=...)` would search every space, and
-# `list_memories(spaces=...)` would list every space, without a word.
-# Filled in below, after each tool is defined, from its own signature.
-_STRICT_TOOL_ARGUMENTS: dict[str, frozenset[str]] = {}
+# The one tool that still ignores an argument it does not declare: it only reads
+# and takes none, so nothing can be misread, and some clients send a dummy one.
+_LENIENT_TOOL = "memory_status"
 
-# Last sentence of that error. The two tools name their space argument differently.
+# Last sentence of the error. These two tools name their space argument differently.
 _ARGUMENT_HINTS: dict[str, str] = {
     "recall": "To filter by memory space use `spaces`, a list of names.",
     "list_memories": "To list one memory space use `space`, a single name.",
 }
 
 
-class _MemoryVaultServer(MCPServer):
-    """MCPServer that refuses unknown arguments for the tools listed above.
+# `list_memories`' space when it reads as JSON `null`, as the caller sent it. Some
+# SDK versions that we allow hand the tool no value for it, which means every space.
+_SPACE_AS_SENT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "space_as_sent", default=None
+)
 
-    Done in `call_tool`, a public method every transport goes through, so the
-    SDK itself stays as it is.
+
+def _reads_as_null(value: object) -> bool:
+    """Whether `value` is a text that the SDK may turn into no value at all."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return json.loads(value) is None
+    except (ValueError, RecursionError):
+        return False
+
+
+class _MemoryVaultServer(MCPServer):
+    """MCPServer whose tools refuse an argument they do not declare.
+
+    The SDK ignores extra arguments, so `recall(space=...)` would search every
+    space, and `remember(spaces=...)` would store into `default`, without a
+    word. Done in `call_tool`, a public method every transport goes through, so
+    the SDK itself stays as it is. What a tool declares is read from the tool,
+    so one added later is covered without being listed anywhere.
     """
 
     async def call_tool(self, name, arguments, context=None):  # type: ignore[override]
-        allowed = _STRICT_TOOL_ARGUMENTS.get(name)
-        if allowed is not None:
+        declared = {tool.name: tool.input_schema for tool in await self.list_tools()}
+        if name in declared and name != _LENIENT_TOOL:
+            allowed = set(declared[name].get("properties", {}))
             unknown = sorted(str(k) for k in arguments if k not in allowed)
             if unknown:
                 # Names only: the values the caller sent are not repeated.
-                raise ToolError(
+                message = (
                     f"Error executing tool {name}: unknown argument(s): "
                     f"{', '.join(repr(k[:40]) for k in unknown[:5])}. "
-                    f"Accepted arguments: {', '.join(sorted(allowed))}. "
-                    f"{_ARGUMENT_HINTS[name]}"
+                    f"Accepted arguments: {', '.join(sorted(allowed)) or 'none'}."
                 )
+                if name in _ARGUMENT_HINTS:
+                    message += f" {_ARGUMENT_HINTS[name]}"
+                raise ToolError(message)
+        # Checked here, before the SDK reads a text as JSON: the text "null"
+        # must never mean every space.
+        if name == "recall" and _reads_as_null(arguments.get("spaces")):
+            raise ToolError(
+                f"Error executing tool {name}: spaces must be a list of names. "
+                "Leave it out to use every space."
+            )
+        if name == "list_memories" and _reads_as_null(arguments.get("space")):
+            sent = _SPACE_AS_SENT.set(arguments["space"])
+            try:
+                return await super().call_tool(name, arguments, context)
+            finally:
+                _SPACE_AS_SENT.reset(sent)
         return await super().call_tool(name, arguments, context)
 
 
@@ -260,7 +313,10 @@ async def recall(
         query: The search query — a question, topic, or keyword phrase (up to 8,000
                 characters).
         spaces: Filter to specific memory spaces (e.g. ["default", "projects"]).
-                If omitted, searches all spaces.
+                If omitted, searches all spaces. An empty list or name is
+                refused. A name that no space has is no error: the known ones
+                are searched, and the answer lists it in `unknown_spaces`,
+                next to `available_spaces`.
         since: Only return memories after this date (ISO format, e.g. "2025-01-01").
         limit: Maximum number of results (default 10, max 50).
         max_tokens: Token budget for results (default 2000).
@@ -281,6 +337,12 @@ async def recall(
             }
         )
 
+    problem = input_checks.space_filter("spaces", spaces) or input_checks.half_a_character(
+        "since", since
+    )
+    if problem:
+        return _dumps({"status": "error", "results": [], "message": problem})
+
     if not await _ensure_db():
         return _dumps(
             {
@@ -291,7 +353,10 @@ async def recall(
         )
 
     try:
-        space_ids = await resolve_space_names(spaces) if spaces else None
+        space_ids: list[int] | None = None
+        unknown: list[str] = []
+        if spaces is not None:
+            space_ids, unknown = await resolve_space_names(spaces)
 
         since_dt = None
         if since:
@@ -341,6 +406,7 @@ async def recall(
             "results_shown": len(budgeted),
             "query_time_ms": elapsed_ms,
             "query_variations": variations,
+            **await _unknown_space_fields(unknown),
         }
         if was_truncated:
             response["note"] = (
@@ -353,9 +419,6 @@ async def recall(
     except Exception as e:
         logger.exception("recall failed")
         return _dumps({"status": "error", "results": [], "message": f"Search failed: {e}"})
-
-
-_STRICT_TOOL_ARGUMENTS["recall"] = frozenset(inspect.signature(recall).parameters)
 
 
 # ---------------------------------------------------------------------------
@@ -392,6 +455,13 @@ async def remember(
         return _dumps({"stored": False, "error": "text must not be empty."})
     if len(text) > 1_000_000:
         return _dumps({"stored": False, "error": "text exceeds the 1,000,000 character limit."})
+    given = {"text": text, "space": space, "source": source, "speaker": speaker}
+    for field, value in given.items():
+        problem = input_checks.unstorable(field, value)
+        if problem:
+            return _dumps({"stored": False, "error": problem})
+    if not text.strip():
+        return _dumps({"stored": False, "error": input_checks.TEXT_ONLY_WHITE_SPACE})
 
     try:
         space_row = await fetch_one("SELECT id FROM memory_spaces WHERE name = %s", (space,))
@@ -679,6 +749,10 @@ async def move_memory(chunk_id: str, target_space: str) -> str:
         chunk_id: The UUID of the chunk to move.
         target_space: Name of the space to move it into.
     """
+    problem = input_checks.unstorable("target_space", target_space)
+    if problem:
+        return _dumps({"success": False, "error": problem})
+
     if not await _ensure_db():
         return _dumps({"success": False, "error": "Database offline"})
 
@@ -748,8 +822,9 @@ async def list_memories(
     changes.
 
     Args:
-        space: Name of the space to list. Omit to list all spaces. An unknown
-               name returns no rows.
+        space: Name of the space to list. Omit to list all spaces. An empty
+               value is refused. An unknown name returns no rows, and the answer
+               lists it in `unknown_spaces`, next to `available_spaces`.
         limit: Memories per page, 1-200 (default 50).
         offset: How many memories to skip, 0 or more. Pass the previous
                 response's next_offset to get the next page.
@@ -759,6 +834,9 @@ async def list_memories(
                        (default 200). "truncated" says whether it was cut.
     """
 
+    if space is None:
+        space = _SPACE_AS_SENT.get()
+
     def error(message: str) -> str:
         return _dumps({"status": "error", "memories": [], "message": message})
 
@@ -766,10 +844,15 @@ async def list_memories(
         return error("limit must be between 1 and 200.")
     if offset < 0:
         return error("offset cannot be negative.")
+    if offset > input_checks.MAX_OFFSET:
+        return error(f"offset cannot be larger than {input_checks.MAX_OFFSET:,}.")
     if sort not in ("recent", "importance"):
         return error("sort must be 'recent' or 'importance'.")
     if not 1 <= preview_chars <= 1000:
         return error("preview_chars must be between 1 and 1000.")
+    problem = input_checks.space_filter("space", space)
+    if problem:
+        return error(problem)
 
     if not await _ensure_db():
         return _dumps(
@@ -777,13 +860,21 @@ async def list_memories(
         )
 
     try:
-        rows, total = await list_chunk_rows(
-            space=space,
-            limit=limit,
-            offset=offset,
-            sort=sort,
-            include_forgotten=include_forgotten,
-        )
+        unknown: list[str] = []
+        if space is not None:
+            _ids, unknown = await resolve_space_names([space])
+
+        # An unknown name lists nothing, without looking again: a space created
+        # in between must not turn up under a name reported as unknown.
+        rows, total = [], 0
+        if not unknown:
+            rows, total = await list_chunk_rows(
+                space=space,
+                limit=limit,
+                offset=offset,
+                sort=sort,
+                include_forgotten=include_forgotten,
+            )
 
         memories = [
             {
@@ -821,6 +912,7 @@ async def list_memories(
                 "returned": returned,
                 "next_offset": offset + returned if offset + returned < total else None,
                 "memories": memories,
+                **await _unknown_space_fields(unknown),
             },
             indent=2,
         )
@@ -830,9 +922,6 @@ async def list_memories(
         # values, such as the space name.
         logger.error("list_memories failed: %s", type(e).__name__)
         return error(str(e))
-
-
-_STRICT_TOOL_ARGUMENTS["list_memories"] = frozenset(inspect.signature(list_memories).parameters)
 
 
 # ---------------------------------------------------------------------------

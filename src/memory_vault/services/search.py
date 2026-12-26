@@ -47,7 +47,11 @@ def parse_since(value: str) -> datetime:
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError as e:
+        # The first or last day of the calendar, moved past it by its offset.
+        raise ValueError("The date is outside the possible dates") from e
 
 
 _STOP_WORDS = {
@@ -909,13 +913,19 @@ async def recent_search_quality(
     )
 
 
-async def resolve_space_names(names: list[str] | None) -> list[int]:
-    """Convert space names to IDs."""
+async def resolve_space_names(names: list[str]) -> tuple[list[int], list[str]]:
+    """Convert space names to ids, and say which names no space has.
+
+    Returns (ids, unknown names, each once, in the order given). One query,
+    however many names are asked for. An empty list of ids means "no space",
+    never "every space".
+    """
     if not names:
-        return []
-    ids = []
-    for name in names:
-        row = await fetch_one("SELECT id FROM memory_spaces WHERE name = %s", (name,))
-        if row:
-            ids.append(row["id"])
-    return ids
+        return [], []
+    rows = await fetch_all(
+        "SELECT id, name FROM memory_spaces WHERE name = ANY(%s)", (list(names),)
+    )
+    found = {row["name"]: row["id"] for row in rows}
+    wanted = list(dict.fromkeys(names))
+    ids = [found[name] for name in wanted if name in found]
+    return ids, [name for name in wanted if name not in found]

@@ -17,10 +17,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An empty `spaces` list or an empty `space` is refused with a clear error in
+  search, chat, the lists, the graph and the MCP tools. Leave it out to use
+  every space. An upload with an empty `space` field is refused too.
+- `POST /api/chat`, `/api/chat/stream`, `/api/ingest/text` and both file uploads
+  refuse a field they do not know and name it, like `/api/search`.
+- Every MCP tool that takes arguments refuses one it does not declare and lists
+  the accepted ones, like `recall`.
+- A file upload that sends `space` twice or as a file, or a second `file` to
+  `/api/ingest/file`, is refused. So is a chat model key with white space,
+  control or non-ASCII characters.
 - Dependency updates: `fastapi` ≥0.168.3, `uvicorn` ≥0.58.0,
   `python-multipart` ≥0.0.37, `psycopg-pool` ≥3.3.4.
 
 ### Fixed
+
+- A space name that does not exist is named in the answer (`unknown_spaces`)
+  instead of being ignored in silence.
+- The text "null" no longer reads every space in `recall` or `list_memories`.
+- Text with a NUL character or half a character, a wrong id, a page number that
+  is too large and a date out of range get a clear error instead of a server
+  error. Text of only spaces is no longer stored.
 
 - **spaCy loads on first use instead of at import.** The extractor called
   `spacy.load()` while the module was being imported, so the MCP server and the
