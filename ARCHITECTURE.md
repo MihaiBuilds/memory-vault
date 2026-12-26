@@ -289,6 +289,8 @@ Every tool except `memory_status` refuses an argument it does not declare. What 
 | `memory://spaces` | List of spaces with chunk counts |
 | `memory://stats` | System statistics |
 
+Over HTTP, only the tools are available. The two resources are served over stdio; `memory_status` gives the counts on both.
+
 ### Config
 
 For Claude Code, in your project's `.mcp.json`:

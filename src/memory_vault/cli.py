@@ -39,6 +39,9 @@ MAX_TOKEN_EXPIRY_DAYS = 3650
 SEARCH_LIMIT_MIN = 1
 SEARCH_LIMIT_MAX = 50
 
+# A memory that is not forgotten, as `/api/spaces` counts them. For chunks `c`.
+_NOT_FORGOTTEN = "c.importance > 0 AND (c.metadata->>'forgotten')::boolean IS NOT TRUE"
+
 # What a server says while it cannot take connections yet.
 _STILL_STARTING = re.compile(
     r"the database system is (starting up|in recovery mode|not yet accepting connections)"
@@ -445,7 +448,12 @@ async def _cmd_search(query: str, space: str | None, limit: int) -> None:
     from memory_vault.input_checks import space_filter
     from memory_vault.models.db import close_pool, init_pool
     from memory_vault.scheduler.schedules import printable
-    from memory_vault.services.search import clean_query_text, hybrid_search, resolve_space_names
+    from memory_vault.services.search import (
+        clean_query_text,
+        hybrid_search,
+        log_query,
+        resolve_space_names,
+    )
 
     if not SEARCH_LIMIT_MIN <= limit <= SEARCH_LIMIT_MAX:
         print(f"--limit must be between {SEARCH_LIMIT_MIN} and {SEARCH_LIMIT_MAX}, got {limit}.")
@@ -469,6 +477,8 @@ async def _cmd_search(query: str, space: str | None, limit: int) -> None:
         space_ids=space_ids,
         limit=limit,
     )
+    # Counted in the search statistics; the text of the search is not stored.
+    await log_query("", space_ids or None, results, elapsed_ms)
 
     await close_pool()
 
@@ -591,11 +601,11 @@ async def _cmd_space(args) -> None:
             print(f"Space created: {printable(name)}")
         elif args.space_cmd == "list":
             rows = await fetch_all(
-                """SELECT ms.name, ms.description, count(c.id) AS chunks
+                f"""SELECT ms.name, ms.description, count(c.id) AS chunks
                    FROM memory_spaces ms
-                   LEFT JOIN chunks c ON c.space_id = ms.id
+                   LEFT JOIN chunks c ON c.space_id = ms.id AND {_NOT_FORGOTTEN}
                    GROUP BY ms.id, ms.name, ms.description
-                   ORDER BY ms.name"""
+                   ORDER BY ms.name"""  # nosec B608
             )
             if not rows:
                 print("No spaces yet.")
@@ -697,15 +707,20 @@ async def _cmd_status() -> None:
     print(f"Database: {health['status']}")
 
     if health["status"] == "healthy":
-        chunk_count = await fetch_one("SELECT count(*) AS n FROM chunks")
+        counts = await fetch_one(
+            f"""SELECT count(*) FILTER (WHERE {_NOT_FORGOTTEN}) AS kept,
+                       count(*) AS stored
+                FROM chunks c"""  # nosec B608
+        )
         spaces = await fetch_all(
-            """SELECT ms.name, count(c.id) AS chunks
+            f"""SELECT ms.name, count(c.id) AS chunks
                FROM memory_spaces ms
-               LEFT JOIN chunks c ON c.space_id = ms.id
-               GROUP BY ms.name ORDER BY ms.name"""
+               LEFT JOIN chunks c ON c.space_id = ms.id AND {_NOT_FORGOTTEN}
+               GROUP BY ms.name ORDER BY ms.name"""  # nosec B608
         )
 
-        print(f"Total chunks: {chunk_count['n']}")
+        print(f"Total chunks: {counts['kept']}")
+        print(f"Forgotten chunks: {counts['stored'] - counts['kept']}")
         print("Spaces:")
         for s in spaces:
             print(f"  {printable(s['name'])}: {s['chunks']} chunks")

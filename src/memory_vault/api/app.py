@@ -22,7 +22,11 @@ from fastapi.staticfiles import StaticFiles
 
 from memory_vault import __version__, input_checks
 from memory_vault.api.deps import auth_enabled
-from memory_vault.api.middleware import RequestIDMiddleware
+from memory_vault.api.middleware import (
+    RequestIDMiddleware,
+    ServerErrorResponder,
+    server_error_response,
+)
 from memory_vault.api.request_guard import RequestGuard, listed_origins
 from memory_vault.api.routers import chat, chunks, graph, health, ingest, search, spaces
 from memory_vault.config import InvalidSetting, env_int
@@ -111,9 +115,11 @@ def create_app() -> FastAPI:
         origins = _parse_cors_origins(cors_setting)
 
     # Added innermost first. A request meets the id layer, then CORS, then the
-    # request checks, so that an early refusal still carries the CORS headers
-    # of an allowed page and the request id.
+    # layer that answers 500, then the request checks, so that an early refusal
+    # and a server error both carry the CORS headers of an allowed page and the
+    # request id.
     app.add_middleware(RequestGuard, requests_per_minute=rate_limit, cors_origins_raw=cors_setting)
+    app.add_middleware(ServerErrorResponder)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
@@ -151,13 +157,13 @@ def create_app() -> FastAPI:
     async def _unhandled(_request: Request, exc: Exception):
         # Let FastAPI handle HTTPException / RequestValidationError naturally —
         # this is the catch-all that prevents stack traces leaking on 500s.
+        # `ServerErrorResponder` answers first; this handler is for an error in
+        # the id or CORS layer, and also sees one in an answer that had already
+        # begun.
         if isinstance(exc, HTTPException):
             raise exc
         logger.exception("Unhandled error in request")
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "Internal server error. Check server logs."},
-        )
+        return server_error_response()
 
     app.include_router(health.router)
     app.include_router(search.router)

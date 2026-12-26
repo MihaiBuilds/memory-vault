@@ -237,15 +237,17 @@ async def _write_once(
                 await _lock_existing_entities(conn, space_id, ordered)
 
                 # 1b. Upsert every entity in a fixed order, collecting id by
-                #     (lower(name), type). The sort is stable, so for names
-                #     that differ only in case the last one still wins.
+                #     (lower(name), type). An entity keeps the name it was
+                #     stored with: the sort is stable, so of two new spellings
+                #     the first one in the text is stored. The update sets the
+                #     name to its own value, to lock the row and return its id.
                 entity_ids: dict[tuple[str, str], str] = {}
                 for ent in ordered:
                     cur = await conn.execute(
                         """INSERT INTO entities (name, type, space_id)
                            VALUES (%s, %s, %s)
                            ON CONFLICT (lower(name), type, space_id)
-                           DO UPDATE SET name = EXCLUDED.name
+                           DO UPDATE SET name = entities.name
                            RETURNING id""",
                         (ent.name, ent.type, space_id),
                     )

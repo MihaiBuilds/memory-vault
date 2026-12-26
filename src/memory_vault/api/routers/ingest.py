@@ -6,6 +6,7 @@ import logging
 import tempfile
 from pathlib import Path
 
+import psycopg
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 
 from memory_vault import input_checks
@@ -16,7 +17,7 @@ from memory_vault.api.schemas import (
     IngestResponse,
     IngestTextRequest,
 )
-from memory_vault.services.ingestion import IngestionPipeline, ingest_text
+from memory_vault.services.ingestion import IngestionJob, IngestionPipeline, ingest_text
 from memory_vault.services.spaces import InvalidSpaceName, ensure_space
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,10 @@ MAX_BATCH_BYTES = 100 * 1024 * 1024
 # What a file is rejected for before anything is read. Kept as a message the
 # caller can act on, rather than the underlying exception.
 _EMPTY_FILE = "File is empty."
+_ONLY_WHITE_SPACE = "File contains only white space."
+_NOTHING_TO_STORE = "File contains nothing to store."
+_NOT_INGESTED = "Could not be ingested."
+_UNAVAILABLE = "Database temporarily unavailable."
 _TOO_LARGE = f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB per-file limit."
 _BATCH_FULL = f"Skipped: the batch reached its {MAX_BATCH_BYTES // (1024 * 1024)} MB total limit."
 
@@ -60,6 +65,58 @@ def _reject_bad_filename(filename: str) -> str | None:
     if ".." in filename or "/" in filename or "\\" in filename or filename.startswith("."):
         return "Invalid filename. Path separators and traversal patterns are not allowed."
     return None
+
+
+# The codes a server gives when it ends a connection or takes none.
+_ENDED_BY_SERVER = ("57P01", "57P02", "57P03", "57P05")
+
+
+def _database_unreachable(error: Exception) -> bool:
+    """Whether `error` says that the connection to the database is gone.
+
+    An error without a code comes from the client side: no connection was made,
+    or it broke. Class 08 is the server's own class for connection errors.
+    """
+    if not isinstance(error, psycopg.OperationalError):
+        return False
+    code = error.sqlstate
+    return code is None or code.startswith("08") or code in _ENDED_BY_SERVER
+
+
+def _reason(job: IngestionJob, filename: str) -> str:
+    """Why a job failed, naming the file as the caller did."""
+    if isinstance(job.error, OSError):
+        # A general reason; the log has the details.
+        return _NOT_INGESTED
+    return str(job.error).replace(job.file_path, filename) or _NOT_INGESTED
+
+
+def _file_result(job: IngestionJob, filename: str) -> IngestFileResult:
+    error = None
+    if job.error is not None:
+        error = _UNAVAILABLE if _database_unreachable(job.error) else _reason(job, filename)
+    elif job.only_white_space:
+        error = _ONLY_WHITE_SPACE
+    elif job.nothing_to_store:
+        error = _NOTHING_TO_STORE
+    return IngestFileResult(
+        filename=filename,
+        stored=error is None and job.chunks_created > 0,
+        chunks_created=job.chunks_created,
+        error=error,
+    )
+
+
+def _batch_message(results: list[IngestFileResult], chunks_created: int) -> str:
+    stored = sum(1 for r in results if r.stored)
+    unchanged = [r.filename for r in results if not r.stored and r.error is None]
+    failed = sum(1 for r in results if r.error is not None)
+    message = f"Ingested {chunks_created} chunks from {stored} file{'' if stored == 1 else 's'}"
+    if unchanged:
+        message += f"; unchanged: {', '.join(unchanged)}"
+    if failed:
+        message += f"; {failed} failed"
+    return message
 
 
 def _refused(detail: str) -> HTTPException:
@@ -211,7 +268,7 @@ async def ingest_file_endpoint(
             # Read from the tempfile, but record the name the user uploaded.
             # The tempfile is deleted when this request ends, so persisting its
             # path left every uploaded chunk pointing at something gone.
-            pipeline.enqueue(tmp_path, space_id, source_name=filename)
+            job = pipeline.enqueue(tmp_path, space_id, source_name=filename)
             stats = await pipeline.run_all()
         except HTTPException:
             raise
@@ -225,15 +282,16 @@ async def ingest_file_endpoint(
                 detail="Ingestion failed. Check server logs.",
             ) from exc
 
+        if job.error is not None and _database_unreachable(job.error):
+            # The same 503 as for every other request.
+            raise job.error
+
         if stats.failed:
             # Adapter-level failure (bad file content, unsupported format) is
             # the user's bad input, not a server fault — return 400.
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    f"Could not ingest {filename}: "
-                    f"{stats.errors[-1] if stats.errors else 'unknown adapter error'}"
-                ),
+                detail=f"Could not ingest {filename}: {_reason(job, filename)}",
             )
 
         return IngestResponse(
@@ -325,47 +383,46 @@ async def ingest_files_endpoint(
             detail=f"Too many files. Maximum is {MAX_BATCH_FILES} per request.",
         )
 
-    results: list[IngestFileResult] = []
-    # Tempfile path -> the name the user uploaded. The pipeline reports errors
-    # keyed by the path it was given, and that path is a tempfile nobody asked
-    # about; echoing it back would leak server filesystem layout and mean
-    # nothing to the caller. This maps it back to their filename.
-    spooled: dict[str, str] = {}
+    # One place per file, in upload order.
+    results: list[IngestFileResult | None] = [None] * len(files)
+    # (place in the upload, tempfile, the name the user uploaded)
+    spooled: list[tuple[int, str, str]] = []
     budget = MAX_BATCH_BYTES
 
     try:
-        for upload in files:
+        for place, upload in enumerate(files):
             filename = upload.filename or ""
 
             reason = _reject_bad_filename(filename)
             if reason:
-                results.append(
-                    IngestFileResult(filename=filename or "(unnamed)", stored=False, error=reason)
+                results[place] = IngestFileResult(
+                    filename=filename or "(unnamed)", stored=False, error=reason
                 )
                 continue
 
             tmp_path, written, reason = await _spool_upload(upload, budget)
             if reason:
-                results.append(IngestFileResult(filename=filename, stored=False, error=reason))
+                results[place] = IngestFileResult(filename=filename, stored=False, error=reason)
                 continue
 
             assert tmp_path is not None  # nosec B101 — guaranteed when reason is None
             budget -= written
-            spooled[tmp_path] = filename
+            spooled.append((place, tmp_path, filename))
 
         chunks_created = 0
-        failures_by_name: dict[str, str] = {}
 
         if spooled:
             # Only now: a batch with no usable file must not leave a new space behind.
             space_id = await _resolve_space_id(space)
             pipeline = IngestionPipeline(max_workers=1)
-            for tmp_path, filename in spooled.items():
-                # source_name is what the chunk records. Without it every
-                # chunk would point at a tempfile that is deleted before the
-                # response is sent — the same defect as a single upload, one
-                # per file instead of one per request.
-                pipeline.enqueue(tmp_path, space_id, source_name=filename)
+            # source_name is what the chunk records. Without it every chunk
+            # would point at a tempfile that is deleted before the response is
+            # sent — the same defect as a single upload, one per file instead
+            # of one per request.
+            jobs = [
+                (place, filename, pipeline.enqueue(tmp_path, space_id, source_name=filename))
+                for place, tmp_path, filename in spooled
+            ]
 
             try:
                 stats = await pipeline.run_all()
@@ -377,41 +434,19 @@ async def ingest_files_endpoint(
                 ) from exc
 
             chunks_created = stats.chunks_created
+            for place, filename, job in jobs:
+                results[place] = _file_result(job, filename)
 
-            for raw in stats.errors:
-                # Errors arrive as "<path>: <message>". Match the path back to
-                # the filename and keep only the message.
-                path, _, message = raw.partition(": ")
-                name = spooled.get(path)
-                if name is not None:
-                    failures_by_name[name] = message or "Could not be ingested."
-                else:
-                    logger.warning("Unmatched batch ingestion error: %s", raw)
-
-            for filename in spooled.values():
-                if filename in failures_by_name:
-                    results.append(
-                        IngestFileResult(
-                            filename=filename, stored=False, error=failures_by_name[filename]
-                        )
-                    )
-                else:
-                    results.append(IngestFileResult(filename=filename, stored=True))
-
-        succeeded = sum(1 for r in results if r.stored)
-        failed = len(results) - succeeded
-
+        answered = [r for r in results if r is not None]
         return IngestFilesResponse(
-            files=results,
-            files_succeeded=succeeded,
-            files_failed=failed,
+            files=answered,
+            files_succeeded=sum(1 for r in answered if r.stored),
+            files_unchanged=sum(1 for r in answered if not r.stored and r.error is None),
+            files_failed=sum(1 for r in answered if r.error is not None),
             chunks_created=chunks_created,
-            message=(
-                f"Ingested {chunks_created} chunks from {succeeded} "
-                f"file{'' if succeeded == 1 else 's'}" + (f"; {failed} failed" if failed else "")
-            ),
+            message=_batch_message(answered, chunks_created),
         )
 
     finally:
-        for tmp_path in spooled:
+        for _, tmp_path, _ in spooled:
             Path(tmp_path).unlink(missing_ok=True)

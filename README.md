@@ -241,6 +241,8 @@ name, see [Choosing spaces](#choosing-spaces).
 | `memory://spaces` | List all memory spaces with chunk counts |
 | `memory://stats` | Current system statistics |
 
+Over HTTP, only the tools are available. The two resources are served over stdio; `memory_status` gives the counts on both.
+
 ### Setup — Claude Code
 
 Make sure you've completed the [No-Docker quick start](#no-docker-quick-start) above (uv sync or pip install, plus the spaCy model download) so the `memory_vault` package is installed.

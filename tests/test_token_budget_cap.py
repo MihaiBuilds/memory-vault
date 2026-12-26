@@ -81,6 +81,58 @@ class TestMcpBudget:
         assert _budget_results([], max_tokens=200) == ([], False)
 
 
+def _used(budgeted: list[dict]) -> int:
+    return sum(_estimate_tokens(r["content"]) + 40 for r in budgeted)
+
+
+def _long_then_short() -> list[dict]:
+    return [{"content": "a" * 5_000}] + [{"content": "b" * 300} for _ in range(9)]
+
+
+class TestMcpBudgetWithALongFirstMemory:
+    @pytest.mark.parametrize("budget,at_least", [(500, 3), (1_000, 5), (2_000, 8)])
+    def test_the_others_are_shown_too(self, budget, at_least):
+        budgeted, truncated = _budget_results(_long_then_short(), max_tokens=budget)
+
+        assert len(budgeted) >= at_least
+        assert _estimate_tokens(budgeted[0]["content"]) + 40 <= int(budget * 0.6)
+        assert truncated is True
+
+    def test_the_total_never_goes_over_the_budget(self):
+        for budget in range(200, 8_001, 7):
+            budgeted, _ = _budget_results(_long_then_short(), max_tokens=budget)
+            assert _used(budgeted) <= budget, budget
+            short = [{"content": "c" * 250} for _ in range(50)]
+            budgeted, _ = _budget_results(short, max_tokens=budget)
+            assert _used(budgeted) <= budget, budget
+
+    def test_a_long_memory_between_others_is_cut_the_same_way(self):
+        results = [{"content": "b" * 100}, {"content": "a" * 9_000}, {"content": "b" * 100}]
+
+        budgeted, _ = _budget_results(results, max_tokens=1_000)
+
+        assert len(budgeted) == 3
+        assert _estimate_tokens(budgeted[1]["content"]) + 40 <= 600
+
+    def test_a_long_memory_alone_is_cut_only_at_the_whole_budget(self):
+        budgeted, truncated = _budget_results([{"content": "a" * 5_000}], max_tokens=1_000)
+
+        assert _used(budgeted) == 1_000
+        assert truncated is True
+
+    def test_short_memories_that_fit_are_unchanged(self):
+        results = [{"content": f"note {i}"} for i in range(10)]
+
+        assert _budget_results(results, max_tokens=2_000) == (results, False)
+
+    def test_a_cut_never_leaves_half_a_character(self):
+        for budget in (200, 201, 333, 500):
+            results = [{"content": "🚀ș笔" * 2_000}, {"content": "🚀" * 300}]
+            budgeted, _ = _budget_results(results, max_tokens=budget)
+            for r in budgeted:
+                r["content"].encode("utf-8")
+
+
 class TestTruncateToTokens:
     def test_result_fits_the_allowance(self):
         out = _truncate_to_tokens("x" * 10_000, 100)
