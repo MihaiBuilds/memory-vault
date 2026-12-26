@@ -6,7 +6,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from memory_vault import input_checks
 from memory_vault.api.deps import require_token
+from memory_vault.api.routers import refuse_query_value, unknown_space
 from memory_vault.api.schemas import (
     EntityDetail,
     EntityList,
@@ -84,8 +86,19 @@ async def list_entities(
     ),
     min_mentions: int = Query(default=1, ge=1),
     limit: int = Query(default=50, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=input_checks.MAX_OFFSET),
 ) -> EntityList:
+    refuse_query_value("type", input_checks.unstorable("type", type))
+    unknown = await unknown_space(space)
+    if unknown:
+        return EntityList(
+            entities=[],
+            total=0,
+            limit=limit,
+            offset=offset,
+            unknown_spaces=input_checks.shown_names(unknown),
+        )
+
     where: list[str] = []
     params: list = []
 
@@ -270,7 +283,7 @@ async def get_entity(entity_id: UUID) -> EntityDetail:
 
 @router.get("/relationships", response_model=RelationshipList)
 async def list_relationships(
-    entity_id: str | None = Query(default=None, description="Either source or target."),
+    entity_id: UUID | None = Query(default=None, description="Either source or target."),
     type: str | None = Query(
         default=None,
         description=(
@@ -279,8 +292,19 @@ async def list_relationships(
     ),
     space: str | None = Query(default=None, description="Filter by chunk's space."),
     limit: int = Query(default=50, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=input_checks.MAX_OFFSET),
 ) -> RelationshipList:
+    refuse_query_value("type", input_checks.unstorable("type", type))
+    unknown = await unknown_space(space)
+    if unknown:
+        return RelationshipList(
+            relationships=[],
+            total=0,
+            limit=limit,
+            offset=offset,
+            unknown_spaces=input_checks.shown_names(unknown),
+        )
+
     # Reading from live_relationships excludes rows backed by a forgotten
     # chunk, while keeping those with chunk_id IS NULL (future manual or
     # LLM-tagged links, which have no backing chunk to forget).
@@ -356,6 +380,18 @@ async def visualize(
     min_mentions: int = Query(default=1, ge=1),
     max_nodes: int = Query(default=100, ge=1, le=500),
 ) -> GraphVisualization:
+    refuse_query_value("type", input_checks.unstorable("type", type))
+    unknown = await unknown_space(space)
+    if unknown:
+        return GraphVisualization(
+            nodes=[],
+            edges=[],
+            node_count=0,
+            edge_count=0,
+            truncated=False,
+            unknown_spaces=input_checks.shown_names(unknown),
+        )
+
     where: list[str] = []
     params: list = []
 

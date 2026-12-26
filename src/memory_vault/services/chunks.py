@@ -38,7 +38,7 @@ async def list_chunk_rows(
     if not include_forgotten:
         where.append("(c.metadata->>'forgotten')::boolean IS NOT TRUE")
 
-    if space:
+    if space is not None:
         where.append("ms.name = %s")
         params.append(space)
 

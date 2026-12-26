@@ -242,6 +242,12 @@ FastAPI with bearer auth, rate limiting, and an auto-generated OpenAPI page at `
 
 With `MCP_HTTP_ENABLED=true` the API also serves MCP at `/api/mcp/sse` and `/api/mcp/http` (see MCP Server below).
 
+### Spaces and input checks
+
+One rule covers every place that reads by space (search, chat, the chunk list, the graph, `recall`, `list_memories` and `memory-vault search`). A space that is left out means every space. An empty list or name is refused. A name that no space has is not an error: it is reported (`unknown_spaces`), only the known spaces are read, and with none known the result is empty. Below the entry checks only `None` means every space.
+
+The checks sit where a value comes in, before any database call, and the REST API, the MCP tools and the command line share them (`input_checks.py`).
+
 ### Authentication
 
 All endpoints except `/api/health` require a bearer token. Tokens are created via the CLI (`memory-vault token create <name>`) and shown once in plaintext. Stored as SHA-256 hashes; lookup is constant-time.
@@ -254,7 +260,7 @@ A valid token has its own request counter and every other request counts against
 
 ### Error handling
 
-Global exception handler returns generic 500 with no traceback. `psycopg.OperationalError` returns generic 503. Full traces go to structured JSON logs only, correlated by an `X-Request-ID` header that's emitted on every response.
+Global exception handler returns generic 500 with no traceback. `psycopg.OperationalError` returns generic 503. Wrong input gets a 422 in FastAPI's form (400 for an upload): a NUL character or half a character, a text of only white space, an unknown field in search, chat or text ingestion, an upload field sent twice, a model key that can't go into a header, or a page offset or id that cannot be used. Full traces go to structured JSON logs only, correlated by an `X-Request-ID` header that's emitted on every response.
 
 ---
 
@@ -273,6 +279,8 @@ Memory Vault's MCP server exposes Memory Vault to Claude Desktop and Claude Code
 | `move_memory` | `(chunk_id, target_space)` — move a memory to another space |
 | `list_memories` | `(space: str = None, limit=50, offset=0, sort="recent", include_forgotten=False, preview_chars=200)` — list memories page by page with short previews; read-only |
 | `memory_status` | `()` — DB health, chunk count, spaces breakdown |
+
+Every tool except `memory_status` refuses an argument it does not declare. What a tool declares is read from the tool itself. `recall` and `list_memories` follow the space rule under REST API, and add `unknown_spaces` and `available_spaces` to an answer when a name is unknown.
 
 ### Resources
 

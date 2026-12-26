@@ -50,6 +50,13 @@ _NOT_REACHED = re.compile(
 )
 
 
+def _refuse(problem: str | None) -> None:
+    """End with `problem` as the one line of output, when there is one."""
+    if problem:
+        print(problem)
+        sys.exit(1)
+
+
 def one_line(value: object) -> str:
     """Return `value` as one line that is safe to print: no secrets, no control characters."""
     from memory_vault.scheduler.schedules import printable
@@ -401,8 +408,12 @@ async def _cmd_migrate() -> None:
 async def _cmd_ingest(file_path: str, space: str) -> None:
     from pathlib import Path
 
+    from memory_vault.input_checks import unstorable
     from memory_vault.models.db import close_pool, fetch_one, init_pool
+    from memory_vault.scheduler.schedules import printable
     from memory_vault.services.ingestion import IngestionPipeline
+
+    _refuse(unstorable("--space", space))
 
     path = Path(file_path)
     if not path.exists():
@@ -413,7 +424,7 @@ async def _cmd_ingest(file_path: str, space: str) -> None:
 
     row = await fetch_one("SELECT id FROM memory_spaces WHERE name = %s", (space,))
     if not row:
-        print(f"Unknown space: {space}")
+        print(f"Unknown space: {printable(space)}")
         await close_pool()
         sys.exit(1)
 
@@ -431,6 +442,7 @@ async def _cmd_ingest(file_path: str, space: str) -> None:
 
 
 async def _cmd_search(query: str, space: str | None, limit: int) -> None:
+    from memory_vault.input_checks import space_filter
     from memory_vault.models.db import close_pool, init_pool
     from memory_vault.scheduler.schedules import printable
     from memory_vault.services.search import clean_query_text, hybrid_search, resolve_space_names
@@ -439,16 +451,22 @@ async def _cmd_search(query: str, space: str | None, limit: int) -> None:
         print(f"--limit must be between {SEARCH_LIMIT_MIN} and {SEARCH_LIMIT_MAX}, got {limit}.")
         sys.exit(1)
 
+    _refuse(space_filter("--space", space))
+
     # A byte that is not valid UTF-8 in argv arrives as a lone surrogate, which
     # cannot be searched for or printed.
     query = clean_query_text(query)
 
     await init_pool()
 
-    space_ids = await resolve_space_names([space] if space else None)
+    space_ids: list[int] | None = None
+    if space is not None:
+        space_ids, unknown = await resolve_space_names([space])
+        for name in unknown:
+            print(f"Unknown space: {printable(name)}", file=sys.stderr)
     results, variations, elapsed_ms = await hybrid_search(
         query,
-        space_ids=space_ids if space else None,
+        space_ids=space_ids,
         limit=limit,
     )
 
@@ -543,9 +561,13 @@ async def _cmd_token(args) -> None:
 
 
 async def _cmd_space(args) -> None:
+    from memory_vault.input_checks import unstorable
     from memory_vault.models.db import close_pool, execute_query, fetch_all, fetch_one, init_pool
     from memory_vault.scheduler.schedules import printable
     from memory_vault.services.spaces import InvalidSpaceName, validate_space_name
+
+    if args.space_cmd == "create":
+        _refuse(unstorable("--description", args.description))
 
     await init_pool()
     try:
@@ -560,13 +582,13 @@ async def _cmd_space(args) -> None:
                 sys.exit(1)
             existing = await fetch_one("SELECT 1 FROM memory_spaces WHERE name = %s", (name,))
             if existing:
-                print(f"Space already exists: {name}")
+                print(f"Space already exists: {printable(name)}")
                 sys.exit(1)
             await execute_query(
                 "INSERT INTO memory_spaces (name, description) VALUES (%s, %s)",
                 (name, args.description),
             )
-            print(f"Space created: {name}")
+            print(f"Space created: {printable(name)}")
         elif args.space_cmd == "list":
             rows = await fetch_all(
                 """SELECT ms.name, ms.description, count(c.id) AS chunks
@@ -667,6 +689,7 @@ async def _cmd_scheduler() -> int:
 
 async def _cmd_status() -> None:
     from memory_vault.models.db import close_pool, fetch_all, fetch_one, health_check, init_pool
+    from memory_vault.scheduler.schedules import printable
 
     await init_pool()
 
@@ -685,7 +708,7 @@ async def _cmd_status() -> None:
         print(f"Total chunks: {chunk_count['n']}")
         print("Spaces:")
         for s in spaces:
-            print(f"  {s['name']}: {s['chunks']} chunks")
+            print(f"  {printable(s['name'])}: {s['chunks']} chunks")
 
     await close_pool()
 

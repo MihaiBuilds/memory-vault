@@ -6,9 +6,63 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
+from memory_vault import input_checks
 from memory_vault.config import QUERY_MAX_LENGTH
+from memory_vault.services.search import clean_query_text
+
+CHAT_QUESTION_MAX_LENGTH = 8_000
+CHAT_TURN_MAX_LENGTH = 32_000
+
+_UNKNOWN_SPACES = "Space names asked for that do not exist. Empty when all are known."
+
+
+def _refuse(problem: str | None) -> None:
+    if problem:
+        raise PydanticCustomError("value_error", problem)
+
+
+def _cleaned(value: Any, limit: int) -> Any:
+    """Text that is only searched with: half a character counts as a space.
+
+    Text over the length limit is cleaned as a copy cut to one character past
+    the limit, so the work stays bounded and the text is still too long.
+    """
+    if not isinstance(value, str):
+        return value
+    return clean_query_text(value if len(value) <= limit else value[: limit + 1])
+
+
+# A field the model does not know is refused, and the error would echo its name
+# and value. Both are replaced before the check, so a lone surrogate in them
+# cannot turn the 422 into a server error, and a long value is not sent back.
+# Comments, not docstrings, so that /docs does not show these notes.
+class _KnownFieldsOnly(BaseModel):
+    # A field that is not listed is an error, not ignored: `space` instead of
+    # `spaces` would otherwise search every space without a word.
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unknown_fields_are_not_echoed(cls, data):
+        if not isinstance(data, dict):
+            return data
+        known = cls.model_fields
+        return {
+            (k if k in known else str(k).encode("utf-8", "replace").decode("utf-8")[:64]): (
+                v if k in known else None
+            )
+            for k, v in data.items()
+        }
+
+
+def _space_list(value: Any) -> Any:
+    if isinstance(value, list):
+        _refuse(input_checks.space_filter("spaces", value))
+    return value
+
 
 # ---------------------------------------------------------------------------
 # Health
@@ -27,11 +81,7 @@ class HealthResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class SearchRequest(BaseModel):
-    # A field that is not listed here is an error, not ignored: `space` instead
-    # of `spaces` would otherwise search every space without a word.
-    model_config = ConfigDict(extra="forbid")
-
+class SearchRequest(_KnownFieldsOnly):
     # 8 KB cap: protects the embedding model from oversized inputs without
     # constraining real-world questions (largest natural query observed in
     # internal use is ~500 chars).
@@ -51,6 +101,14 @@ class SearchRequest(BaseModel):
     # than a silent clamp.
     ef_search: int | None = Field(default=None, ge=1, le=1000, examples=[100])
 
+    _check_spaces = field_validator("spaces", mode="before")(_space_list)
+
+    @field_validator("since", mode="before")
+    @classmethod
+    def _whole_characters(cls, value):
+        _refuse(input_checks.half_a_character("since", value))
+        return value
+
 
 class SearchHit(BaseModel):
     chunk_id: str
@@ -68,6 +126,7 @@ class SearchResponse(BaseModel):
     total_results: int
     query_variations: list[str]
     query_time_ms: int
+    unknown_spaces: list[str] = Field(default_factory=list, description=_UNKNOWN_SPACES)
 
 
 class SearchQualityResponse(BaseModel):
@@ -115,6 +174,7 @@ class ChunkList(BaseModel):
     total: int
     limit: int
     offset: int
+    unknown_spaces: list[str] = Field(default_factory=list, description=_UNKNOWN_SPACES)
 
 
 class ForgetResponse(BaseModel):
@@ -131,6 +191,12 @@ class ChunkMoveRequest(BaseModel):
         examples=["archive"],
         description="Name of an existing space to move the memory into.",
     )
+
+    @field_validator("target_space", mode="before")
+    @classmethod
+    def _storable(cls, value):
+        _refuse(input_checks.unstorable("target_space", value))
+        return value
 
 
 class ChunkMoveResponse(BaseModel):
@@ -168,17 +234,36 @@ class SpaceCreateRequest(BaseModel):
     )
     description: str | None = Field(default=None, max_length=500)
 
+    @field_validator("description", mode="before")
+    @classmethod
+    def _storable(cls, value):
+        _refuse(input_checks.unstorable("description", value))
+        return value
+
 
 # ---------------------------------------------------------------------------
 # Ingest
 # ---------------------------------------------------------------------------
 
 
-class IngestTextRequest(BaseModel):
+class IngestTextRequest(_KnownFieldsOnly):
     text: str = Field(..., min_length=1, max_length=1_000_000)
     space: str = Field(default="default")
     source: str = Field(default="api")
     speaker: str | None = None
+
+    @field_validator("text", "space", "source", "speaker", mode="before")
+    @classmethod
+    def _storable(cls, value, info):
+        _refuse(input_checks.unstorable(info.field_name, value))
+        return value
+
+    @field_validator("text")
+    @classmethod
+    def _says_something(cls, value):
+        if not value.strip():
+            _refuse(input_checks.TEXT_ONLY_WHITE_SPACE)
+        return value
 
 
 class IngestResponse(BaseModel):
@@ -273,6 +358,7 @@ class EntityList(BaseModel):
     total: int
     limit: int
     offset: int
+    unknown_spaces: list[str] = Field(default_factory=list, description=_UNKNOWN_SPACES)
 
 
 class EntityMention(BaseModel):
@@ -316,6 +402,7 @@ class RelationshipList(BaseModel):
     total: int
     limit: int
     offset: int
+    unknown_spaces: list[str] = Field(default_factory=list, description=_UNKNOWN_SPACES)
 
 
 class GraphNode(BaseModel):
@@ -338,6 +425,7 @@ class GraphVisualization(BaseModel):
     node_count: int
     edge_count: int
     truncated: bool
+    unknown_spaces: list[str] = Field(default_factory=list, description=_UNKNOWN_SPACES)
 
 
 # ---------------------------------------------------------------------------
@@ -349,19 +437,45 @@ class ChatMessage(BaseModel):
     role: str = Field(..., pattern=r"^(user|assistant)$")
     # 32 KB cap per turn — generous for real conversations, blocks pathological
     # input that would otherwise eat the LLM context budget before retrieval.
-    content: str = Field(..., min_length=1, max_length=32_000)
+    content: str = Field(..., min_length=1, max_length=CHAT_TURN_MAX_LENGTH)
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def _lone_surrogates_are_spaces(cls, value):
+        return _cleaned(value, CHAT_TURN_MAX_LENGTH)
 
 
-class ChatRequest(BaseModel):
+class ChatRequest(_KnownFieldsOnly):
     # Same 8 KB question cap as /api/search — chat re-runs hybrid search
     # against this string before calling the LLM.
-    question: str = Field(..., min_length=1, max_length=8_000)
+    question: str = Field(..., min_length=1, max_length=CHAT_QUESTION_MAX_LENGTH)
     history: list[ChatMessage] = Field(default_factory=list)
     spaces: list[str] | None = None
     limit: int = Field(default=10, ge=1, le=20)
     llm_url: str = Field(default="http://localhost:1234")
     model: str | None = None
     llm_api_key: str | None = None
+
+    _check_spaces = field_validator("spaces", mode="before")(_space_list)
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def _lone_surrogates_are_spaces(cls, value):
+        return _cleaned(value, CHAT_QUESTION_MAX_LENGTH)
+
+    # The model's name is sent back in the answer, and all three go to the model
+    # server: half a character can be neither.
+    @field_validator("model", "llm_url", "llm_api_key", mode="before")
+    @classmethod
+    def _whole_characters(cls, value, info):
+        _refuse(input_checks.half_a_character(info.field_name, value))
+        return value
+
+    @field_validator("llm_api_key")
+    @classmethod
+    def _sendable(cls, value):
+        _refuse(input_checks.unsendable_key("llm_api_key", value))
+        return value
 
 
 class ChatSource(BaseModel):
@@ -382,3 +496,4 @@ class ChatResponse(BaseModel):
     llm_time_ms: int
     status: str = "ok"
     message: str | None = None
+    unknown_spaces: list[str] = Field(default_factory=list, description=_UNKNOWN_SPACES)

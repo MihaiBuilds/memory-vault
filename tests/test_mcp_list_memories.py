@@ -143,15 +143,23 @@ async def test_space_filter_isolates():
     assert {m["space"] for m in response["memories"]} == {"list-a"}
 
 
-@pytest.mark.parametrize("space", [None, ""])
-async def test_blank_space_means_all_spaces(space):
+async def test_no_space_means_all_spaces():
     await _seed("a one")
     await _seed("b one", space="list-b")
 
-    response = await _call(space=space)
+    response = await _call(space=None)
 
     assert response["total"] == 2
     assert {m["space"] for m in response["memories"]} == {"list-a", "list-b"}
+
+
+async def test_an_empty_space_is_refused():
+    await _seed("a one")
+
+    response = await _call(space="")
+
+    assert response["status"] == "error"
+    assert response["memories"] == []
 
 
 async def test_forgotten_hidden_by_default():

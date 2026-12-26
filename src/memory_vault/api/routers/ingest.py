@@ -6,8 +6,9 @@ import logging
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 
+from memory_vault import input_checks
 from memory_vault.api.deps import require_token
 from memory_vault.api.schemas import (
     IngestFileResult,
@@ -53,9 +54,55 @@ def _reject_bad_filename(filename: str) -> str | None:
     """
     if not filename:
         return "Missing filename."
+    problem = input_checks.unstorable("file name", filename)
+    if problem:
+        return problem
     if ".." in filename or "/" in filename or "\\" in filename or filename.startswith("."):
         return "Invalid filename. Path separators and traversal patterns are not allowed."
     return None
+
+
+def _refused(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+
+async def _one_value_per_field(request: Request) -> None:
+    """Refuse `space` or `file` sent more than once, and a `space` that is not text.
+
+    The route would take the last value, or the default for an empty file part,
+    without a word. A dependency, so that it answers before the parameters are
+    checked.
+    """
+    form = await request.form()
+    spaces = form.getlist("space")
+    if len(spaces) > 1:
+        raise _refused("Send `space` only once.")
+    if spaces and not isinstance(spaces[0], str):
+        raise _refused("Space name must be text, not a file.")
+    if len(form.getlist("file")) > 1:
+        raise _refused(
+            "Send `file` only once. To upload several, send them as `files` to /api/ingest/files."
+        )
+
+
+async def _check_upload_fields(request: Request, known: tuple[str, ...], space: str) -> None:
+    """Refuse what the route's parameters cannot tell apart from a good request.
+
+    FastAPI ignores a form field it was not asked for, so `spaces` instead of
+    `space` would store into `default`, and it counts an empty field as a
+    missing one. Both are read from the parsed form. Field names are repeated,
+    cut short, and values never.
+    """
+    form = await request.form()
+    unknown = sorted(name for name in form if name not in known)
+    if unknown:
+        named = ", ".join(repr(name[:40]) for name in unknown[:5])
+        raise _refused(f"Unknown form field(s): {named}. Accepted fields: {', '.join(known)}.")
+    if form.get("space") == "":
+        raise _refused("Space name must not be empty.")
+    problem = input_checks.unstorable("space", space)
+    if problem:
+        raise _refused(problem)
 
 
 async def _resolve_space_id(name: str) -> int:
@@ -94,8 +141,11 @@ async def ingest_text_endpoint(req: IngestTextRequest) -> IngestResponse:
     )
 
 
-@router.post("/ingest/file", response_model=IngestResponse)
+@router.post(
+    "/ingest/file", response_model=IngestResponse, dependencies=[Depends(_one_value_per_field)]
+)
 async def ingest_file_endpoint(
+    request: Request,
     file: UploadFile = File(...),
     space: str = Form(default="default"),
 ) -> IngestResponse:
@@ -104,9 +154,12 @@ async def ingest_file_endpoint(
 
     Adapter is auto-detected from filename/content (markdown, plaintext, Claude JSON).
     """
-    space_id = await _resolve_space_id(space)
+    await _check_upload_fields(request, ("file", "space"), space)
 
     filename = file.filename or "upload.txt"
+    problem = input_checks.unstorable("file name", filename)
+    if problem:
+        raise _refused(problem)
 
     # Reject path-traversal patterns and absolute/multi-segment paths in the
     # uploaded filename. The actual on-disk path is a tempfile we control, so
@@ -149,6 +202,9 @@ async def ingest_file_endpoint(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Uploaded file is empty.",
             )
+
+        # Only now: a refused upload must not leave a new space behind.
+        space_id = await _resolve_space_id(space)
 
         try:
             pipeline = IngestionPipeline(max_workers=1)
@@ -240,8 +296,13 @@ async def _spool_upload(
     return tmp_path, written, None
 
 
-@router.post("/ingest/files", response_model=IngestFilesResponse)
+@router.post(
+    "/ingest/files",
+    response_model=IngestFilesResponse,
+    dependencies=[Depends(_one_value_per_field)],
+)
 async def ingest_files_endpoint(
+    request: Request,
     files: list[UploadFile] = File(...),
     space: str = Form(default="default"),
 ) -> IngestFilesResponse:
@@ -256,13 +317,13 @@ async def ingest_files_endpoint(
     in aggregate, and by file count. Any one of them alone leaves an easy way
     to spend all the disk and time available.
     """
+    await _check_upload_fields(request, ("files", "space"), space)
+
     if len(files) > MAX_BATCH_FILES:
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"Too many files. Maximum is {MAX_BATCH_FILES} per request.",
         )
-
-    space_id = await _resolve_space_id(space)
 
     results: list[IngestFileResult] = []
     # Tempfile path -> the name the user uploaded. The pipeline reports errors
@@ -296,6 +357,8 @@ async def ingest_files_endpoint(
         failures_by_name: dict[str, str] = {}
 
         if spooled:
+            # Only now: a batch with no usable file must not leave a new space behind.
+            space_id = await _resolve_space_id(space)
             pipeline = IngestionPipeline(max_workers=1)
             for tmp_path, filename in spooled.items():
                 # source_name is what the chunk records. Without it every

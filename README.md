@@ -230,6 +230,10 @@ you give an agent a shell, consider blocking `memory-vault purge-forgotten` and
 `docker compose exec app memory-vault purge-forgotten` in that agent's own
 permission settings.
 
+Every tool except `memory_status` refuses an argument it does not declare, and
+lists the ones it accepts. For how `recall` and `list_memories` read a space
+name, see [Choosing spaces](#choosing-spaces).
+
 ### Resources
 
 | Resource | Description |
@@ -567,6 +571,37 @@ a token.
 | `POST`   | `/api/ingest/file`      | Upload a file through the ingestion pipeline |
 | `POST`   | `/api/chat`             | RAG chat over hybrid search (non-streaming) |
 | `POST`   | `/api/chat/stream`      | RAG chat with token-by-token SSE streaming |
+
+### Choosing spaces
+
+One rule covers `spaces` in `/api/search`, `/api/chat`, `/api/chat/stream` and
+`recall`, and `space` in `/api/chunks`, the graph's `entities`, `relationships`
+and `visualize`, `list_memories` and `memory-vault search --space`:
+
+| You send | What happens |
+|----------|--------------|
+| Nothing, or `null` | Every space is read |
+| `[]`, `""`, only white space, or a list with such a name | Refused: leave it out to use every space |
+| A name with a NUL character or half a character | Refused |
+| A name that no space has | No error. The known spaces are read; with none known there are no results |
+
+A refused request gets a 422 from the REST API, `"status": "error"` from the MCP
+tools, and one line with exit code 1 from the command line.
+
+An unknown name is named in the answer. REST answers list it in
+`unknown_spaces` (in `/api/chat/stream`, in the `sources` event). The MCP tools
+add `unknown_spaces` and `available_spaces`, with at most 20 names in each and a
+count of the rest. The command line prints `Unknown space: <name>` on stderr.
+
+When storing, `/api/ingest/text` and the uploads go to `default` if `space` is
+left out, refuse an empty one, and create a new space on the first write. The
+MCP tools and the command line refuse a space that does not exist.
+
+`/api/search`, both chat routes, `/api/ingest/text` and both uploads refuse a
+field they do not know and name it. The uploads also refuse `space` sent twice
+or as a file, and the single upload a second `file`. The chat routes refuse a
+model key with white space, control or non-ASCII characters. The MCP tools never
+read the text `"null"` as every space.
 
 ### Example — search
 
