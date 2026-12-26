@@ -39,6 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of naming the size limit, because Windows does not delete a file that
   is still open.
 
+- Two starts at the same time no longer race on the migrations. The second one
+  waits and says so.
+- A wrong database password, name, user or port is named in the last line of
+  the log.
+- A whole connection string, or a `user:password@host` value, in `DB_HOST`,
+  `DB_NAME`, `DB_USER` or `DB_MIGRATION_USER` is refused at once with a clear
+  message. A user name such as `name@server` works as before.
+- A connection attempt that takes longer than 5 seconds per address is ended
+  and tried again. For a slow server, set `PGCONNECT_TIMEOUT`.
+- The Docker health check follows `API_PORT`.
+
 ## [1.8.2] — 2026-12-24
 
 This release is bug fixes only: search that keeps exact words and codes, chat

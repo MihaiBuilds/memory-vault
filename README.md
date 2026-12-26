@@ -635,7 +635,7 @@ curl -X POST http://localhost:8000/api/ingest/file \
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `API_HOST` | `0.0.0.0` | Bind address |
-| `API_PORT` | `8000` | Port |
+| `API_PORT` | `8000` | Port the app listens on. With Docker this is the port inside the container: for another port on your machine, change only the left side of `ports`, such as `"9000:8000"` |
 | `API_AUTH_ENABLED` | `true` | Set `false` to disable bearer auth, only on a machine no one else can reach |
 | `API_CORS_ORIGINS` | `*` | Comma-separated allowed origins, or `*`. With login off, `*` counts as no origin |
 | `API_RATE_LIMIT_PER_MIN` | `120` | Request limit per minute: per valid token, and per address for everything else. Must be 1 or more |

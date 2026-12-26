@@ -36,7 +36,12 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from memory_vault.config import settings
-from memory_vault.models.db import execute_query, fetch_all
+from memory_vault.models.db import (
+    DatabaseUnavailable,
+    connect_limit,
+    execute_query,
+    fetch_all,
+)
 from memory_vault.redaction import redact_secrets
 from memory_vault.scheduler import operations
 from memory_vault.scheduler.cron import CronExpression, InvalidCronError
@@ -201,9 +206,17 @@ async def acquire_lock() -> psycopg.AsyncConnection | None:
     lock lives on the connection, so a pooled connection would not do: it goes
     back to the pool and the lock goes with it.
     """
-    conn = await psycopg.AsyncConnection.connect(
-        settings.database_url, autocommit=True, options=connection_options()
-    )
+    try:
+        conn = await psycopg.AsyncConnection.connect(
+            settings.database_url,
+            autocommit=True,
+            options=connection_options(),
+            **connect_limit(),
+        )
+    except psycopg.OperationalError as exc:
+        raise DatabaseUnavailable(
+            "could not connect to the database", server_words=str(exc)
+        ) from None
     try:
         cur = await conn.execute("SELECT pg_try_advisory_lock(%s)", (ADVISORY_LOCK_KEY,))
         row = await cur.fetchone()

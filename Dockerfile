@@ -90,6 +90,6 @@ RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTr
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=5)" || exit 1
+    CMD python -c "import urllib.request; from memory_vault.config import env_int; urllib.request.urlopen('http://localhost:%d/api/health' % env_int('API_PORT', 8000), timeout=5)" || exit 1
 
 ENTRYPOINT ["./scripts/start.sh"]
