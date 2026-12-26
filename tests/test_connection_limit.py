@@ -20,7 +20,6 @@ from psycopg_pool import PoolTimeout
 import memory_vault.models.db as db_module
 import memory_vault.scheduler.loop as loop_module
 from memory_vault.config import settings
-from memory_vault.models.db import init_pool
 
 
 class SilentServer:
@@ -70,7 +69,9 @@ def _to(server: SilentServer) -> str:
 
 async def _first_pool_attempt(server: SilentServer, monkeypatch) -> float:
     monkeypatch.setattr(db_module, "_pool", None)
-    starting = asyncio.create_task(init_pool(min_size=1, max_size=1, conninfo=_to(server)))
+    starting = asyncio.create_task(
+        db_module.init_pool(min_size=1, max_size=1, conninfo=_to(server))
+    )
     try:
         await asyncio.wait_for(server.ended.wait(), timeout=9)
     finally:
@@ -124,7 +125,9 @@ async def test_a_silent_first_address_does_not_keep_a_good_second_one_waiting(si
     )
     began = time.monotonic()
 
-    opened = await asyncio.wait_for(init_pool(min_size=1, max_size=1, conninfo=both), timeout=9)
+    opened = await asyncio.wait_for(
+        db_module.init_pool(min_size=1, max_size=1, conninfo=both), timeout=9
+    )
     try:
         assert time.monotonic() - began < 8
     finally:
@@ -134,7 +137,7 @@ async def test_a_silent_first_address_does_not_keep_a_good_second_one_waiting(si
 async def test_closing_does_not_wait_out_an_attempt_that_is_still_running(silent, monkeypatch):
     """With a silent first address the pool can still be trying when a command is done."""
     monkeypatch.setattr(db_module, "_pool", None)
-    pool = await init_pool(min_size=1, max_size=4)
+    pool = await db_module.init_pool(min_size=1, max_size=4)
     await pool.wait()
     pool.conninfo = _to(silent)
     held = []

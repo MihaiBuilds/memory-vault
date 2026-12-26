@@ -25,7 +25,6 @@ from psycopg.conninfo import make_conninfo
 
 import memory_vault.models.db as db_module
 from memory_vault.config import settings
-from memory_vault.models.db import init_pool, run_migrations
 from memory_vault.scheduler.loop import ADVISORY_LOCK_KEY as SCHEDULER_LOCK_KEY
 
 # Written out here on purpose: a start of another version has to find the same
@@ -77,7 +76,7 @@ def migration(tmp_path, monkeypatch):
 async def pool(conninfo, monkeypatch):
     monkeypatch.setattr(db_module, "_pool", None)
     monkeypatch.setattr(db_module, "MIGRATION_RETRY_SECONDS", 0.1, raising=False)
-    opened = await init_pool(min_size=1, max_size=4, conninfo=conninfo)
+    opened = await db_module.init_pool(min_size=1, max_size=4, conninfo=conninfo)
     yield opened
     await opened.close()
 
@@ -148,7 +147,7 @@ async def test_two_starts_at_once_apply_each_file_once(migration, pool, holder):
     migration("000_slow.sql", f"{RUNS_TABLE}; {_run_of('000')} SELECT pg_sleep(1.5);")
     migration("001_next.sql", _run_of("001"))
 
-    await asyncio.gather(run_migrations(), run_migrations())
+    await asyncio.gather(db_module.run_migrations(), db_module.run_migrations())
 
     assert _recorded(holder) == ["000_slow.sql", "001_next.sql"]
     assert _ran(holder) == ["000", "001"]
@@ -158,7 +157,7 @@ async def test_after_the_first_commits_a_file_the_second_never_runs_it_again(
     migration, pool, holder, capsys
 ):
     migration("010_table.sql", RUNS_TABLE)
-    await run_migrations()
+    await db_module.run_migrations()
     migration("011_slow.sql", f"{_run_of('011')} SELECT pg_sleep(1.5);")
     # Writes its row only if 011 is recorded by the time it runs.
     migration(
@@ -166,9 +165,9 @@ async def test_after_the_first_commits_a_file_the_second_never_runs_it_again(
         "INSERT INTO runs (name) SELECT '012' FROM _migrations WHERE filename = '011_slow.sql';",
     )
 
-    first = asyncio.create_task(run_migrations())
+    first = asyncio.create_task(db_module.run_migrations())
     await _until(lambda: _pid_running(holder, "pg_sleep"))
-    await asyncio.gather(first, run_migrations())
+    await asyncio.gather(first, db_module.run_migrations())
 
     assert WAITING in capsys.readouterr().out, "the two did not overlap"
     assert _ran(holder) == ["011", "012"]
@@ -179,16 +178,16 @@ async def test_when_the_first_dies_in_a_file_the_second_applies_it_and_the_next(
     migration, pool, holder, capsys
 ):
     migration("010_table.sql", RUNS_TABLE)
-    await run_migrations()
+    await db_module.run_migrations()
     migration("011_slow.sql", f"{_run_of('011')} SELECT pg_sleep(1.5);")
     migration(
         "012_after.sql",
         "INSERT INTO runs (name) SELECT '012' FROM _migrations WHERE filename = '011_slow.sql';",
     )
 
-    first = asyncio.create_task(run_migrations())
+    first = asyncio.create_task(db_module.run_migrations())
     pid = await _until(lambda: _pid_running(holder, "pg_sleep"))
-    second = asyncio.create_task(run_migrations())
+    second = asyncio.create_task(db_module.run_migrations())
     printed = []
 
     def second_is_waiting():
@@ -210,7 +209,7 @@ async def test_a_start_stopped_between_two_files_leaves_no_lock(
     migration, pool, holder, capsys, monkeypatch
 ):
     migration("010_table.sql", RUNS_TABLE)
-    await run_migrations()
+    await db_module.run_migrations()
     migration("011_one.sql", _run_of("011"))
 
     held = asyncio.Event()
@@ -223,7 +222,7 @@ async def test_a_start_stopped_between_two_files_leaves_no_lock(
             await asyncio.Event().wait()
 
     monkeypatch.setattr(psycopg.AsyncConnection, "commit", commit_then_hold)
-    first = asyncio.create_task(run_migrations())
+    first = asyncio.create_task(db_module.run_migrations())
     await asyncio.wait_for(held.wait(), timeout=10)
 
     assert _advisory_locks(holder) == 0
@@ -234,7 +233,7 @@ async def test_a_start_stopped_between_two_files_leaves_no_lock(
     migration("012_two.sql", _run_of("012"))
     capsys.readouterr()
 
-    await run_migrations()
+    await db_module.run_migrations()
 
     assert WAITING not in capsys.readouterr().out
     assert _ran(holder) == ["011", "012"]
@@ -242,12 +241,12 @@ async def test_a_start_stopped_between_two_files_leaves_no_lock(
 
 async def test_the_same_start_again_needs_no_lock(migration, pool, holder, capsys):
     migration("001_one.sql", "CREATE TABLE one (x int);")
-    await run_migrations()
+    await db_module.run_migrations()
     before = holder.execute("SELECT filename, applied_at FROM _migrations").fetchall()
     holder.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
     capsys.readouterr()
 
-    await asyncio.wait_for(run_migrations(), timeout=3)
+    await asyncio.wait_for(db_module.run_migrations(), timeout=3)
 
     assert WAITING not in capsys.readouterr().out
     assert holder.execute("SELECT filename, applied_at FROM _migrations").fetchall() == before
@@ -271,7 +270,7 @@ async def test_a_start_that_cannot_get_the_lock_says_who_has_it_and_gives_up(
     holder.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
 
     started = time.monotonic()
-    waiting = asyncio.create_task(run_migrations())
+    waiting = asyncio.create_task(db_module.run_migrations())
     oldest = 0.0
     while not waiting.done():
         age = holder.execute(
@@ -304,7 +303,7 @@ async def test_the_waiting_line_is_repeated(migration, pool, holder, capsys, mon
     holder.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
 
     with pytest.raises(Exception) as info:
-        await run_migrations()
+        await db_module.run_migrations()
 
     assert _give_up_error(info) == "MigrationLockTimeout"
     # At 0, 0.6, 1.2 and 1.8 seconds.
@@ -321,7 +320,7 @@ async def test_the_wait_starts_again_with_every_file_another_start_records(
     holder.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
 
     started = time.monotonic()
-    waiting = asyncio.create_task(run_migrations())
+    waiting = asyncio.create_task(db_module.run_migrations())
     for name in names:
         await asyncio.sleep(2)
         _record_as_another_start(holder, name)
@@ -339,7 +338,7 @@ async def test_made_up_names_do_not_make_the_wait_longer(migration, pool, holder
     holder.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
 
     started = time.monotonic()
-    waiting = asyncio.create_task(run_migrations())
+    waiting = asyncio.create_task(db_module.run_migrations())
     number = 0
     while not waiting.done() and time.monotonic() - started < 8:
         number += 1
@@ -360,11 +359,11 @@ async def test_no_statement_of_the_migration_path_is_prepared(migration, conninf
     statements again, so this needs more than five files.
     """
     monkeypatch.setattr(db_module, "_pool", None)
-    one = await init_pool(min_size=1, max_size=1, conninfo=conninfo)
+    one = await db_module.init_pool(min_size=1, max_size=1, conninfo=conninfo)
     try:
         for number in range(1, 9):
             migration(f"{number:03d}_a.sql", "SELECT 1;")
-        await run_migrations()
+        await db_module.run_migrations()
 
         async with one.connection() as conn:
             cur = await conn.execute("SELECT statement FROM pg_prepared_statements", prepare=False)
@@ -412,7 +411,7 @@ async def test_a_failing_file_stores_nothing_and_can_be_run_again(migration, poo
     migration("003_later.sql", _run_of("003"))
 
     with pytest.raises(psycopg.errors.UndefinedColumn):
-        await run_migrations()
+        await db_module.run_migrations()
 
     assert _recorded(holder) == ["001_ok.sql"]
     assert not _exists(holder, "half")
@@ -420,7 +419,7 @@ async def test_a_failing_file_stores_nothing_and_can_be_run_again(migration, poo
     assert _advisory_locks(holder) == 0
 
     migration("002_bad.sql", f"CREATE TABLE half (x int); {_run_of('002')}")
-    await run_migrations()
+    await db_module.run_migrations()
 
     assert _recorded(holder) == ["001_ok.sql", "002_bad.sql", "003_later.sql"]
     assert _ran(holder) == ["002", "003"]
@@ -433,13 +432,13 @@ async def test_a_file_runs_read_committed_whatever_the_server_default_is(
         f"ALTER DATABASE \"{scratch_database}\" SET default_transaction_isolation = 'serializable'"
     )
     monkeypatch.setattr(db_module, "_pool", None)
-    opened = await init_pool(min_size=1, max_size=2, conninfo=conninfo)
+    opened = await db_module.init_pool(min_size=1, max_size=2, conninfo=conninfo)
     try:
         migration(
             "001_level.sql",
             "CREATE TABLE level AS SELECT current_setting('transaction_isolation') AS name;",
         )
-        await run_migrations()
+        await db_module.run_migrations()
     finally:
         await opened.close()
 
@@ -452,7 +451,7 @@ async def test_a_file_that_ends_the_transaction_stops_the_start(migration, pool,
     migration("002_later.sql", "CREATE TABLE later (x int);")
 
     with pytest.raises(RuntimeError, match="001_ends.sql"):
-        await run_migrations()
+        await db_module.run_migrations()
 
     assert _recorded(holder) == []
     assert not _exists(holder, "later")
@@ -553,7 +552,7 @@ def test_the_check_of_the_rule_leaves_a_good_file_alone(sql):
 
 
 def test_the_rule_is_written_where_the_next_migration_author_looks():
-    doc = run_migrations.__doc__ or ""
+    doc = db_module.run_migrations.__doc__ or ""
     for words in (
         "BEGIN",
         "COMMIT",

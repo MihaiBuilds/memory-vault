@@ -30,7 +30,6 @@ from psycopg.conninfo import make_conninfo
 import memory_vault.cli as cli
 import memory_vault.models.db as db_module
 from memory_vault.config import settings
-from memory_vault.models.db import init_pool
 
 # Holds characters that need quoting, and a plain marker that can be searched
 # for in every output whatever escaping the output uses.
@@ -532,7 +531,7 @@ async def test_the_error_itself_says_nothing_about_the_settings(monkeypatch):
     wrong = make_conninfo(settings.database_url, password=f"wrong-{uuid.uuid4().hex}")
 
     with pytest.raises(psycopg.OperationalError) as info:
-        await init_pool(min_size=1, max_size=1, conninfo=wrong)
+        await db_module.init_pool(min_size=1, max_size=1, conninfo=wrong)
 
     error = info.value
     assert str(error) == "couldn't get a connection after 1.00 sec"
