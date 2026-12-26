@@ -12,7 +12,7 @@ keywords = ["ai", "memory", "vector-search", "postgresql", "pgvector", "mcp"]
 
 dependencies = [
     "psycopg[binary]>=3.3.10,<4",
-    "psycopg-pool>=3.3.3,<4",
+    "psycopg-pool>=3.3.4,<4",
     "sentence-transformers>=5.7.0,<6",
     "numpy>=2.4.6",
     "python-dotenv>=1.2.4",
@@ -21,9 +21,9 @@ dependencies = [
     # the 2.x line at all. 2.1.1 specifically brings a request body limit to
     # the SSE endpoints, which matters once the HTTP transport lands.
     "mcp>=2.3.0,<3.0.0",
-    "fastapi>=0.168.0,<1",
-    "uvicorn[standard]>=0.56.0,<1",
-    "python-multipart>=0.0.34",
+    "fastapi>=0.168.3,<1",
+    "uvicorn[standard]>=0.58.0,<1",
+    "python-multipart>=0.0.37",
     "pydantic>=2.14.4,<3",
     "spacy>=3.8.21,<4",
     "structlog>=26.1.0,<27",
@@ -43,7 +43,7 @@ dependencies = [
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
-    "ruff>=0.17.7",
+    "ruff>=0.17.8",
     # Used by the container-hardening tests to read docker-compose.yml. It
     # arrives transitively today; declaring it means a dependency bump cannot
     # silently take the test suite with it.

@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unless `include_forgotten` is set. Available over stdio and HTTP (#304). It
   refuses arguments it does not know, as `recall` does.
 
+### Changed
+
+- Dependency updates: `fastapi` ≥0.168.3, `uvicorn` ≥0.58.0,
+  `python-multipart` ≥0.0.37, `psycopg-pool` ≥3.3.4.
+
 ### Fixed
 
 - **spaCy loads on first use instead of at import.** The extractor called
