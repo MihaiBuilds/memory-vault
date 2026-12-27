@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   type ChatSource,
 } from '../api'
+import { tooLong } from '../limits'
 
 const LLM_URL_STORAGE_KEY = 'mv.chat.llm_url'
 const DEFAULT_LLM_URL = 'http://localhost:1234'
@@ -19,7 +20,7 @@ interface AssistantTurn {
   model: string | null
   queryMs: number | null
   llmMs: number | null
-  status: 'streaming' | 'done' | 'error'
+  status: 'streaming' | 'done' | 'stopped' | 'error'
   errorMessage: string | null
 }
 
@@ -52,6 +53,10 @@ export default function ChatPage() {
   // older answer can tell they no longer belong to the page.
   const runRef = useRef(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const questionRef = useRef<HTMLInputElement>(null)
+  // Set when a question is put back, to focus the field once it is enabled.
+  const refocusRef = useRef(false)
+  const [lengthError, setLengthError] = useState<string | null>(null)
 
   const spacesQuery = useQuery({
     queryKey: ['spaces'],
@@ -63,6 +68,23 @@ export default function ChatPage() {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
   }, [turns])
+
+  useEffect(() => {
+    if (!streaming && refocusRef.current) {
+      refocusRef.current = false
+      // Leave the focus alone if the user has moved it outside the chat form.
+      const field = questionRef.current
+      const active = document.activeElement
+      if (
+        !active ||
+        active === document.body ||
+        active === document.documentElement ||
+        field?.form?.contains(active)
+      ) {
+        field?.focus()
+      }
+    }
+  }, [streaming])
 
   useEffect(() => {
     return () => {
@@ -79,16 +101,25 @@ export default function ChatPage() {
     }
   }
 
+  /** The questions that got an answer, each followed by its answer. */
   function buildHistory(): ChatMessage[] {
-    return turns
-      .map((t) => ({ role: t.role, content: t.content }))
-      .filter((m) => m.content.length > 0)
+    return turns.flatMap((t, i) =>
+      t.role === 'assistant' && t.content.trim()
+        ? [
+            { role: 'user' as const, content: turns[i - 1].content },
+            { role: t.role, content: t.content },
+          ]
+        : [],
+    )
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     const q = question.trim()
     if (!q || streaming) return
+    const problem = tooLong(q)
+    setLengthError(problem)
+    if (problem) return
 
     setQuestion('')
     const history = buildHistory()
@@ -122,6 +153,9 @@ export default function ChatPage() {
       })
     }
 
+    let answered = false
+    let failed = false
+
     try {
       const stream = chatStream(
         {
@@ -136,6 +170,8 @@ export default function ChatPage() {
 
       for await (const event of stream) {
         if (runRef.current !== runId) break
+        if (event.type === 'delta' && event.text.trim()) answered = true
+        if (event.type === 'error') failed = true
         updateTurn((cur) => {
           const updated: AssistantTurn = { ...cur }
           if (event.type === 'sources') {
@@ -163,9 +199,12 @@ export default function ChatPage() {
         // User-initiated cancel (Stop): keep the text that had arrived. After
         // "New chat" the answer is gone and updateTurn does nothing.
         updateTurn((cur) =>
-          cur.status === 'streaming' ? { ...cur, status: 'done' } : cur,
+          cur.status === 'streaming'
+            ? { ...cur, status: cur.content.trim() ? 'done' : 'stopped' }
+            : cur,
         )
       } else {
+        failed = true
         const message =
           err instanceof ApiError
             ? `Request failed (${err.status}): ${err.message}`
@@ -176,6 +215,10 @@ export default function ChatPage() {
       }
     } finally {
       if (runRef.current === runId) {
+        if (failed && !answered) {
+          setQuestion(question)
+          refocusRef.current = true
+        }
         setStreaming(false)
         abortRef.current = null
       }
@@ -191,6 +234,7 @@ export default function ChatPage() {
     abortRef.current = null
     runRef.current += 1
     setStreaming(false)
+    setLengthError(null)
     setTurns([])
     setOpenSources({})
     setActiveChunk(null)
@@ -209,6 +253,7 @@ export default function ChatPage() {
             onChange={(e) => setSpace(e.target.value)}
             className="bg-bg border border-border rounded-md px-2 py-2 text-sm text-text"
             disabled={spacesQuery.isPending}
+            aria-label="Space"
           >
             <option value="">All spaces</option>
             {spacesQuery.data?.spaces.map((s) => (
@@ -220,6 +265,7 @@ export default function ChatPage() {
           <select
             value={limit}
             onChange={(e) => setLimit(Number(e.target.value))}
+            aria-label="Number of memories"
             className="bg-bg border border-border rounded-md px-2 py-2 text-sm text-text"
           >
             {[5, 10, 15, 20].map((n) => (
@@ -248,9 +294,12 @@ export default function ChatPage() {
 
         {showSettings && (
           <div className="rounded-lg border border-border bg-bg2 p-4 space-y-2">
-            <label className="block text-xs font-medium text-text2">Local LLM URL</label>
+            <label htmlFor="llm-url" className="block text-xs font-medium text-text2">
+              Local LLM URL
+            </label>
             <div className="flex gap-2">
               <input
+                id="llm-url"
                 type="text"
                 value={llmUrl}
                 onChange={(e) => persistLlmUrl(e.target.value)}
@@ -287,7 +336,7 @@ export default function ChatPage() {
           {turns.map((t, idx) =>
             t.role === 'user' ? (
               <div key={idx} className="flex justify-end">
-                <div className="max-w-[85%] bg-bg3 border border-border rounded-lg px-3 py-2 text-sm text-text whitespace-pre-wrap">
+                <div className="max-w-[85%] bg-bg3 border border-border rounded-lg px-3 py-2 text-sm text-text whitespace-pre-wrap wrap-break-word">
                   {t.content}
                 </div>
               </div>
@@ -305,32 +354,44 @@ export default function ChatPage() {
 
         <form
           onSubmit={handleSubmit}
-          className="rounded-lg border border-border bg-bg2 p-3 flex gap-2"
+          className="rounded-lg border border-border bg-bg2 p-3 space-y-2"
         >
-          <input
-            type="text"
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder={streaming ? 'Generating…' : 'Ask anything from your vault…'}
-            disabled={streaming}
-            className="flex-1 bg-bg border border-border rounded-md px-3 py-2 text-sm text-text outline-hidden focus:border-accent disabled:opacity-60"
-          />
-          {streaming ? (
-            <button
-              type="button"
-              onClick={handleStop}
-              className="bg-bg border border-border rounded-md px-4 py-2 text-sm text-text2 hover:text-text"
-            >
-              Stop
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!question.trim()}
-              className="bg-accent text-white font-semibold rounded-md px-5 py-2 text-sm hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Send
-            </button>
+          <div className="flex gap-2">
+            <input
+              ref={questionRef}
+              type="text"
+              value={question}
+              onChange={(e) => {
+                setQuestion(e.target.value)
+                setLengthError(null)
+              }}
+              aria-label="Question"
+              placeholder={streaming ? 'Generating…' : 'Ask anything from your vault…'}
+              disabled={streaming}
+              className="flex-1 min-w-0 bg-bg border border-border rounded-md px-3 py-2 text-sm text-text outline-hidden focus:border-accent disabled:opacity-60"
+            />
+            {streaming ? (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="bg-bg border border-border rounded-md px-4 py-2 text-sm text-text2 hover:text-text"
+              >
+                Stop
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!question.trim()}
+                className="bg-accent text-white font-semibold rounded-md px-5 py-2 text-sm hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Send
+              </button>
+            )}
+          </div>
+          {lengthError && (
+            <p role="alert" className="text-sm text-danger">
+              {lengthError}
+            </p>
           )}
         </form>
       </div>
@@ -406,19 +467,21 @@ function AssistantBubble({
           </div>
         )}
 
-        {turn.content && (
+        {turn.content.trim() && (
           <div className="text-sm text-text whitespace-pre-wrap leading-relaxed">
             {turn.content}
             {turn.status === 'streaming' && <span className="text-text2 animate-pulse"> ▍</span>}
           </div>
         )}
 
-        {!turn.content && turn.status === 'streaming' && (
+        {!turn.content.trim() && turn.status === 'streaming' && (
           <div className="text-sm text-text2">Thinking…</div>
         )}
 
+        {turn.status === 'stopped' && <div className="text-sm text-text2">Stopped.</div>}
+
         {isError && turn.errorMessage && (
-          <div className="text-sm text-red-400 bg-red-950/30 border border-red-900 rounded-md px-2 py-1.5">
+          <div className="text-sm text-red-400 bg-red-950/30 border border-red-900 rounded-md px-2 py-1.5 wrap-break-word">
             {turn.errorMessage}
           </div>
         )}

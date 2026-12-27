@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api, type SearchQualityResponse } from '../api'
+import { useHealth } from '../health'
 
 /**
  * Where a single space gets large enough to be worth splitting.
@@ -19,11 +20,7 @@ const LARGE_SPACE_CHUNKS = 5_000
 
 export default function StatsPage() {
   const qc = useQueryClient()
-  const healthQuery = useQuery({
-    queryKey: ['health'],
-    queryFn: () => api.health(),
-    refetchInterval: 30_000,
-  })
+  const healthQuery = useHealth()
   const spacesQuery = useQuery({
     queryKey: ['spaces'],
     queryFn: () => api.listSpaces(),
@@ -36,6 +33,7 @@ export default function StatsPage() {
   })
 
   const health = healthQuery.data
+  const unreachable = health === null
   const spaces = spacesQuery.data?.spaces ?? []
   const totalChunks = spaces.reduce((sum, s) => sum + s.chunk_count, 0)
   // Per space, not on the total: a vault with ten thousand memories spread
@@ -74,7 +72,7 @@ export default function StatsPage() {
     },
   })
 
-  const error = healthQuery.error || spacesQuery.error
+  const error = spacesQuery.error
 
   return (
     <div className="space-y-4">
@@ -109,7 +107,7 @@ export default function StatsPage() {
           <HealthRow
             label="API"
             ok={apiOk}
-            detail={health?.status ?? 'unknown'}
+            detail={unreachable ? 'not reachable' : (health?.status ?? 'unknown')}
             loading={healthQuery.isPending}
           />
           <HealthRow

@@ -1,11 +1,16 @@
 import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ApiError, api, type SearchResponse } from '../api'
+import { tooLong } from '../limits'
 
 export default function SearchPage() {
   const [query, setQuery] = useState('')
   const [space, setSpace] = useState<string>('')
   const [limit, setLimit] = useState(10)
+
+  // Set when the space or the number changes after a search.
+  const [settingsChanged, setSettingsChanged] = useState(false)
+  const [lengthError, setLengthError] = useState<string | null>(null)
 
   const spacesQuery = useQuery({
     queryKey: ['spaces'],
@@ -21,10 +26,23 @@ export default function SearchPage() {
       }),
   })
 
+  // A reset also drops the answer of a search that is still running.
+  function changeSetting<T>(set: (value: T) => void, value: T) {
+    set(value)
+    if (searchMutation.status !== 'idle') {
+      searchMutation.reset()
+      setSettingsChanged(true)
+    }
+  }
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!query.trim()) return
-    searchMutation.mutate()
+    setSettingsChanged(false)
+    const problem = tooLong(query)
+    setLengthError(problem)
+    if (problem) searchMutation.reset()
+    else searchMutation.mutate()
   }
 
   const { data, isPending, error } = searchMutation
@@ -39,13 +57,18 @@ export default function SearchPage() {
           <input
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setLengthError(null)
+            }}
+            aria-label="Search text"
             placeholder="Ask a question or paste a phrase…"
             className="flex-1 min-w-[240px] bg-bg border border-border rounded-md px-3 py-2 text-sm text-text outline-hidden focus:border-accent"
           />
           <select
             value={space}
-            onChange={(e) => setSpace(e.target.value)}
+            onChange={(e) => changeSetting(setSpace, e.target.value)}
+            aria-label="Space"
             className="bg-bg border border-border rounded-md px-2 py-2 text-sm text-text"
             disabled={spacesQuery.isPending}
           >
@@ -58,7 +81,8 @@ export default function SearchPage() {
           </select>
           <select
             value={limit}
-            onChange={(e) => setLimit(Number(e.target.value))}
+            onChange={(e) => changeSetting(setLimit, Number(e.target.value))}
+            aria-label="Number of results"
             className="bg-bg border border-border rounded-md px-2 py-2 text-sm text-text"
           >
             {[5, 10, 20, 50].map((n) => (
@@ -76,6 +100,18 @@ export default function SearchPage() {
           </button>
         </div>
       </form>
+
+      {lengthError && (
+        <p role="alert" className="text-sm text-danger">
+          {lengthError}
+        </p>
+      )}
+
+      {settingsChanged && (
+        <div className="rounded-lg border border-border bg-bg2 p-4 text-sm text-text2">
+          Settings changed. Press Search again.
+        </div>
+      )}
 
       {error && (
         <div className="rounded-lg border border-danger bg-bg2 p-4 text-sm text-danger">
@@ -139,7 +175,7 @@ export default function SearchPage() {
         </div>
       )}
 
-      {!data && !error && !isPending && (
+      {!data && !error && !isPending && !settingsChanged && !lengthError && (
         <div className="rounded-lg border border-border bg-bg2 p-4 text-sm text-text2">
           Type a query and press Search.
         </div>

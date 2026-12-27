@@ -1,4 +1,4 @@
-import { clearToken, getToken } from './auth'
+import { clearToken, getToken, noteRefusedToken } from './auth'
 
 export interface HealthResponse {
   status: string
@@ -94,15 +94,16 @@ export interface IngestResponse {
 export interface IngestFileResult {
   filename: string
   stored: boolean
-  /** Why it was not ingested. Null when it succeeded. */
+  chunks_created: number
+  /** Why it was not ingested. Null when it was, or when it was stored before. */
   error: string | null
 }
 
 export interface IngestFilesResponse {
   files: IngestFileResult[]
   files_succeeded: number
+  files_unchanged: number
   files_failed: number
-  /** Batch total — the pipeline does not attribute chunks per file. */
   chunks_created: number
   message: string
 }
@@ -224,6 +225,36 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A refused token is cleared, and the reload brings the token form back. A
+ * different token stored meanwhile, in another tab, is kept: the reload goes on
+ * with it.
+ */
+function refuseToken(token: string | null): never {
+  const stored = getToken()
+  if (stored === null || stored === token) {
+    if (token) noteRefusedToken()
+    clearToken()
+  }
+  window.location.reload()
+  throw new ApiError(401, 'Unauthorized')
+}
+
+/** The reason an answer gives, without repeating what was sent. */
+async function errorReason(res: Response): Promise<string> {
+  try {
+    const detail: unknown = (await res.json())?.detail
+    if (typeof detail === 'string' && detail) return detail
+    if (Array.isArray(detail)) {
+      const messages = detail.map((d) => d?.msg).filter((m) => typeof m === 'string')
+      if (messages.length > 0) return messages.join('; ')
+    }
+  } catch {
+    // not JSON
+  }
+  return res.statusText
+}
+
 async function request<T>(
   path: string,
   init: RequestInit = {},
@@ -237,22 +268,9 @@ async function request<T>(
 
   const res = await fetch(path, { ...init, headers })
 
-  if (res.status === 401) {
-    clearToken()
-    window.location.reload()
-    throw new ApiError(401, 'Unauthorized')
-  }
+  if (res.status === 401) refuseToken(token)
 
-  if (!res.ok) {
-    let detail = res.statusText
-    try {
-      const body = await res.json()
-      if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)
-    } catch {
-      // ignore
-    }
-    throw new ApiError(res.status, detail)
-  }
+  if (!res.ok) throw new ApiError(res.status, await errorReason(res))
 
   if (res.status === 204) return undefined as T
   return res.json() as Promise<T>
@@ -267,8 +285,6 @@ function qs(params: Record<string, unknown>): string {
 }
 
 export const api = {
-  health: () => request<HealthResponse>('/api/health'),
-
   listSpaces: () => request<SpaceList>('/api/spaces'),
 
   createSpace: (name: string, description?: string) =>
@@ -306,24 +322,12 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  ingestFile: (file: File, space: string = 'default') => {
-    const form = new FormData()
-    form.append('file', file)
-    form.append('space', space)
-    return request<IngestResponse>('/api/ingest/file', {
-      method: 'POST',
-      body: form,
-    })
-  },
-
   /**
-   * Upload several files in one request, answering per file.
+   * Upload files in one request, answering per file.
    *
-   * The Ingest page deliberately still uploads one at a time: it shows each
-   * file flipping to done with its own chunk count, and a single batch call
-   * would leave that list frozen until everything finished. This is for
-   * callers importing a folder programmatically, where one round trip beats
-   * fifty.
+   * The Ingest page sends one file per request: it shows each file flipping to
+   * done as it goes, and the per-file answer tells a file that was stored
+   * before from one that was refused.
    */
   ingestFiles: (files: File[], space: string = 'default') => {
     const form = new FormData()
@@ -363,21 +367,8 @@ export async function* chatStream(
     signal,
   })
 
-  if (res.status === 401) {
-    clearToken()
-    window.location.reload()
-    throw new ApiError(401, 'Unauthorized')
-  }
-  if (!res.ok || !res.body) {
-    let detail = res.statusText
-    try {
-      const errBody = await res.json()
-      if (errBody?.detail) detail = typeof errBody.detail === 'string' ? errBody.detail : JSON.stringify(errBody.detail)
-    } catch {
-      // ignore
-    }
-    throw new ApiError(res.status, detail)
-  }
+  if (res.status === 401) refuseToken(token)
+  if (!res.ok || !res.body) throw new ApiError(res.status, await errorReason(res))
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()

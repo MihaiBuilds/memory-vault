@@ -1,4 +1,5 @@
-import { Navigate, NavLink, Route, Routes } from 'react-router-dom'
+import { useEffect } from 'react'
+import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import SearchPage from './pages/Search'
 import BrowsePage from './pages/Browse'
 import IngestPage from './pages/Ingest'
@@ -17,6 +18,13 @@ const navItems = [
 ]
 
 export default function App() {
+  const { pathname } = useLocation()
+
+  useEffect(() => {
+    const page = navItems.find((item) => item.to === pathname.replace(/\/+$/, ''))
+    document.title = page ? `${page.label} · Memory Vault` : 'Memory Vault'
+  }, [pathname])
+
   return (
     <div className="min-h-screen flex flex-col">
       <NetworkBanner />

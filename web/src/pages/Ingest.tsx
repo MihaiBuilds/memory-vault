@@ -19,7 +19,13 @@ export default function IngestPage() {
           </TabButton>
         </div>
 
-        {tab === 'text' ? <TextTab /> : <FileTab />}
+        {/* Both stay in the page, so that each keeps what was entered. */}
+        <div hidden={tab !== 'text'}>
+          <TextTab />
+        </div>
+        <div hidden={tab !== 'file'}>
+          <FileTab />
+        </div>
       </div>
     </div>
   )
@@ -102,6 +108,7 @@ function SpaceSelect({
       onChange={(e) => handleChange(e.target.value)}
       className="bg-bg border border-border rounded-md px-2 py-2 text-sm text-text"
       disabled={spacesQuery.isPending || creating}
+      aria-label="Space"
     >
       {spacesQuery.data?.spaces.map((s) => (
         <option key={s.name} value={s.name}>
@@ -148,32 +155,47 @@ function TextTab() {
   const [spaceError, setSpaceError] = useState<string | null>(null)
 
   const mutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (sent: string) =>
       api.ingestText({
-        text: text.trim(),
+        text: sent.trim(),
         space,
         source: source.trim() || 'api',
         speaker: speaker.trim() || undefined,
       }),
-    onSuccess: () => {
+    onSuccess: (_res, sent) => {
       qc.invalidateQueries({ queryKey: ['chunks'] })
       qc.invalidateQueries({ queryKey: ['spaces'] })
-      setText('')
+      qc.invalidateQueries({ queryKey: ['graph'] })
+      // The stored text leaves the field. Text typed after it stays.
+      const stored = sent.trim()
+      setText((current) => {
+        const field = current.trimStart()
+        if (!field.startsWith(stored)) return current
+        const rest = field.slice(stored.length)
+        return rest.trim() ? rest : ''
+      })
     },
   })
+
+  // The message about the last text goes once the next one is being written.
+  function edit(set: (value: string) => void, value: string) {
+    set(value)
+    if (!mutation.isPending) mutation.reset()
+  }
 
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
         if (!text.trim()) return
-        mutation.mutate()
+        mutation.mutate(text)
       }}
       className="space-y-3"
     >
       <textarea
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => edit(setText, e.target.value)}
+        aria-label="Memory text"
         placeholder="Paste or type the memory to store…"
         rows={8}
         className="w-full bg-bg border border-border rounded-md px-3 py-2 text-sm text-text outline-hidden focus:border-accent resize-y"
@@ -184,14 +206,16 @@ function TextTab() {
         <input
           type="text"
           value={source}
-          onChange={(e) => setSource(e.target.value)}
+          onChange={(e) => edit(setSource, e.target.value)}
+          aria-label="Source"
           placeholder="source"
           className="bg-bg border border-border rounded-md px-3 py-2 text-sm text-text outline-hidden focus:border-accent"
         />
         <input
           type="text"
           value={speaker}
-          onChange={(e) => setSpeaker(e.target.value)}
+          onChange={(e) => edit(setSpeaker, e.target.value)}
+          aria-label="Speaker"
           placeholder="speaker (optional)"
           className="bg-bg border border-border rounded-md px-3 py-2 text-sm text-text outline-hidden focus:border-accent"
         />
@@ -212,10 +236,13 @@ function TextTab() {
   )
 }
 
+const ACCEPTED_FILE = /\.(md|txt|json)$/i
+
 type FileStatus =
   | { state: 'pending' }
   | { state: 'uploading' }
   | { state: 'done'; chunks: number }
+  | { state: 'unchanged' }
   | { state: 'error'; message: string }
 
 function FileTab() {
@@ -226,11 +253,21 @@ function FileTab() {
   const [running, setRunning] = useState(false)
   const [dragActive, setDragActive] = useState(false)
   const [spaceError, setSpaceError] = useState<string | null>(null)
+  const [notAdded, setNotAdded] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  // Set at once, so that a second click cannot start a second run.
+  const runningRef = useRef(false)
 
   function addFiles(incoming: FileList | File[]) {
-    const arr = Array.from(incoming)
-    if (arr.length === 0) return
+    const all = Array.from(incoming)
+    if (all.length === 0) return
+    const arr = all.filter((f) => ACCEPTED_FILE.test(f.name))
+    const refused = all.filter((f) => !ACCEPTED_FILE.test(f.name)).map((f) => f.name)
+    setNotAdded(
+      refused.length > 0
+        ? `Not added: ${refused.join(', ')}. Only .md, .txt and .json files.`
+        : null,
+    )
     setFiles((prev) => [...prev, ...arr])
     setStatuses((prev) => [...prev, ...arr.map(() => ({ state: 'pending' } as FileStatus))])
   }
@@ -243,36 +280,38 @@ function FileTab() {
   function reset() {
     setFiles([])
     setStatuses([])
+    setNotAdded(null)
     if (inputRef.current) inputRef.current.value = ''
+  }
+
+  function setStatus(index: number, status: FileStatus) {
+    setStatuses((prev) => prev.map((s, i) => (i === index ? status : s)))
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (files.length === 0 || running) return
+    if (files.length === 0 || runningRef.current) return
+
+    // Only the files still pending, so that what runs is what the button says.
+    // With none pending, the button is a retry of the failed ones.
+    const indexesIn = (state: FileStatus['state']) =>
+      statuses.flatMap((s, i) => (s.state === state ? [i] : []))
+    const pending = indexesIn('pending')
+    const targets = pending.length > 0 ? pending : indexesIn('error')
+    if (targets.length === 0) return
+
+    runningRef.current = true
     setRunning(true)
+    for (const i of targets) setStatus(i, { state: 'pending' })
 
-    // Only the entries still pending. This loop used to run over every file
-    // and reset each status to 'uploading' regardless of what it already was,
-    // so adding a file after a finished batch re-uploaded the completed ones —
-    // while the button correctly offered to ingest only the new file. The
-    // filter matches `pendingCount`, so what runs is what the button promised.
-    const pendingIndexes = statuses
-      .map((s, i) => (s.state === 'pending' ? i : -1))
-      .filter((i) => i !== -1)
-
-    for (const i of pendingIndexes) {
-      setStatuses((prev) => {
-        const next = [...prev]
-        next[i] = { state: 'uploading' }
-        return next
-      })
+    for (const i of targets) {
+      setStatus(i, { state: 'uploading' })
       try {
-        const res = await api.ingestFile(files[i], space)
-        setStatuses((prev) => {
-          const next = [...prev]
-          next[i] = { state: 'done', chunks: res.chunks_created }
-          return next
-        })
+        const res = await api.ingestFiles([files[i]], space)
+        const result = res.files[0]
+        if (result.error !== null) setStatus(i, { state: 'error', message: result.error })
+        else if (result.stored) setStatus(i, { state: 'done', chunks: result.chunks_created })
+        else setStatus(i, { state: 'unchanged' })
       } catch (err) {
         const message =
           err instanceof ApiError
@@ -280,16 +319,14 @@ function FileTab() {
             : err instanceof Error
               ? err.message
               : 'Unknown error'
-        setStatuses((prev) => {
-          const next = [...prev]
-          next[i] = { state: 'error', message }
-          return next
-        })
+        setStatus(i, { state: 'error', message })
       }
     }
 
     qc.invalidateQueries({ queryKey: ['chunks'] })
     qc.invalidateQueries({ queryKey: ['spaces'] })
+    qc.invalidateQueries({ queryKey: ['graph'] })
+    runningRef.current = false
     setRunning(false)
   }
 
@@ -302,6 +339,8 @@ function FileTab() {
   const pendingCount = statuses.filter((s) => s.state === 'pending').length
   const doneCount = statuses.filter((s) => s.state === 'done').length
   const errorCount = statuses.filter((s) => s.state === 'error').length
+  const unchangedCount = statuses.filter((s) => s.state === 'unchanged').length
+  const settledCount = doneCount + unchangedCount + errorCount
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
@@ -326,7 +365,11 @@ function FileTab() {
           multiple
           onChange={(e) => {
             if (e.target.files) addFiles(e.target.files)
+            // Emptied, so that picking the same file again is a change.
+            e.target.value = ''
           }}
+          // The drop area opens this input; its own click must not get there.
+          onClick={(e) => e.stopPropagation()}
           className="hidden"
         />
         <p className="text-sm text-text2">
@@ -336,7 +379,20 @@ function FileTab() {
           <code className="px-1.5 py-0.5 rounded-sm bg-bg3 text-text text-xs">.json</code> files
           here, or click to browse.
         </p>
+        {/* No handler of its own: the click reaches the drop area. */}
+        <button
+          type="button"
+          className="mt-3 px-4 py-2 rounded-md text-sm border border-border bg-bg2 text-text hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          Choose files
+        </button>
       </div>
+
+      {notAdded && (
+        <p role="alert" className="text-sm text-danger wrap-break-word">
+          {notAdded}
+        </p>
+      )}
 
       {files.length > 0 && (
         <ul className="space-y-1">
@@ -345,10 +401,10 @@ function FileTab() {
             return (
               <li
                 key={`${f.name}-${i}`}
-                className="flex items-center gap-3 text-xs bg-bg border border-border rounded-md px-3 py-2"
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs bg-bg border border-border rounded-md px-3 py-2"
               >
                 <FileStatusDot status={st} />
-                <span className="text-text truncate flex-1" title={f.name}>
+                <span className="text-text truncate flex-1 min-w-0" title={f.name}>
                   {f.name}
                 </span>
                 <span className="text-text2 tabular-nums">
@@ -360,7 +416,7 @@ function FileTab() {
                     type="button"
                     onClick={() => removeFile(i)}
                     className="text-text2 hover:text-danger"
-                    aria-label="Remove"
+                    aria-label={`Remove ${f.name}`}
                   >
                     ×
                   </button>
@@ -385,22 +441,25 @@ function FileTab() {
         )}
         <button
           type="submit"
-          disabled={files.length === 0 || running || pendingCount === 0}
+          disabled={files.length === 0 || running || (pendingCount === 0 && errorCount === 0)}
           className="bg-accent text-white font-semibold rounded-md px-5 py-2 text-sm hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {running
-            ? `Ingesting ${doneCount + errorCount + 1} of ${files.length}…`
+            ? `Ingesting ${settledCount + 1} of ${files.length}…`
             : pendingCount > 0
               ? `Ingest ${pendingCount} file${pendingCount === 1 ? '' : 's'}`
-              : 'All done'}
+              : errorCount > 0
+                ? `Retry ${errorCount} failed file${errorCount === 1 ? '' : 's'}`
+                : 'All done'}
         </button>
       </div>
 
       <SpaceErrorBanner msg={spaceError} />
 
-      {!running && files.length > 0 && (doneCount > 0 || errorCount > 0) && (
+      {!running && settledCount > 0 && (
         <div className="rounded-md border border-border bg-bg p-3 text-sm text-text2">
           {doneCount} succeeded
+          {unchangedCount > 0 && <span> · {unchangedCount} already stored</span>}
           {errorCount > 0 && <span className="text-danger"> · {errorCount} failed</span>}
         </div>
       )}
@@ -427,12 +486,10 @@ function FileStatusText({ status }: { status: FileStatus }) {
         {status.chunks} chunk{status.chunks === 1 ? '' : 's'}
       </span>
     )
+  if (status.state === 'unchanged') return <span className="text-text2">already stored</span>
   if (status.state === 'error')
-    return (
-      <span className="text-danger truncate max-w-[200px]" title={status.message}>
-        {status.message}
-      </span>
-    )
+    // On a line of its own, so that the whole reason can be read.
+    return <span className="order-last basis-full text-danger wrap-break-word">{status.message}</span>
   if (status.state === 'uploading') return <span className="text-accent">uploading…</span>
   return <span className="text-text2">pending</span>
 }

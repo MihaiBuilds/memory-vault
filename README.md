@@ -506,6 +506,8 @@ Memory Vault uses **LM Studio** as the local LLM provider in v1.0.
 
 That's it. Ask a question; the dashboard retrieves relevant chunks, sends them with your question to LM Studio, and streams the answer back.
 
+**When there is no answer:** the chat says so if the model returns no text, sends only its reasoning, or reports an error (its first 300 characters are shown). The question goes back into the field, ready to send again, and a question without an answer is not sent to the model as part of the next one. **Stop** ends an answer and keeps the text that has arrived. A question can be up to 8,000 characters long.
+
 ### How it works
 
 1. Hybrid search retrieves the top chunks for your question (same engine as `/api/search` and MCP `recall`)
@@ -686,11 +688,11 @@ Memory Vault ships with a web UI baked into the same Docker image as the API —
 Six pages:
 
 - **Chat** — talk to your vault with a local LLM, sources shown for every answer (default landing page)
-- **Search** — hybrid search with space filter, similarity scores, and the full text of every hit
+- **Search** — hybrid search with space filter, similarity scores, and the full text of every hit; after you change the space or the number of results, press **Search** again. A search can be up to 8,000 characters long
 - **Browse** — paginated chunk list with space + sort filters, two-step inline forget (see below)
 - **Graph** — force-directed knowledge graph (Cytoscape.js), pan/zoom, click a node to see its mentions and related entities, filters for space / type / min-mentions / max-nodes, and a **Read these memories** link for the memories behind an entity
-- **Ingest** — paste text or upload files (one at a time in v1.0), per-file status, batch summary; you can create a new space from the space dropdown
-- **Stats** — system health, total chunks, spaces table with visual distribution, the search quality card, a warning for a very large space, and deleting a space; auto-refresh every 30s
+- **Ingest** — paste text or upload `.md`, `.txt` and `.json` files (one at a time in v1.0), by drag and drop or with **Choose files**; per-file status with the reason for a failed file, a retry for failed ones, batch summary; you can create a new space from the space dropdown
+- **Stats** — system health, total chunks, spaces table with visual distribution, the search quality card, a warning for a very large space, and deleting a space; the health rows refresh every 10 seconds, the rest every 30
 
 ### Forgetting a memory
 
@@ -725,7 +727,9 @@ docker compose exec app memory-vault token revoke mv_abc1234
 docker compose exec app memory-vault token create dashboard
 ```
 
-After revoking, the dashboard will hit a 401 on its next request and auto-clear the stored token, forcing you to paste the new one.
+After revoking, the dashboard will hit a 401 on its next request, clear the stored token and say that it was not accepted, so that you can paste the new one.
+
+With `API_AUTH_ENABLED=false` the dashboard opens without asking for a token.
 
 ### Troubleshooting
 
