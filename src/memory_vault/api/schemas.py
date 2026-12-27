@@ -15,6 +15,7 @@ from memory_vault.services.search import clean_query_text
 
 CHAT_QUESTION_MAX_LENGTH = 8_000
 CHAT_TURN_MAX_LENGTH = 32_000
+LLM_API_KEY_MAX_LENGTH = 4_096
 
 _UNKNOWN_SPACES = "Space names asked for that do not exist. Empty when all are known."
 
@@ -450,7 +451,7 @@ class ChatRequest(_KnownFieldsOnly):
     limit: int = Field(default=10, ge=1, le=20)
     llm_url: str = Field(default="http://localhost:1234")
     model: str | None = None
-    llm_api_key: str | None = None
+    llm_api_key: str | None = Field(default=None, max_length=LLM_API_KEY_MAX_LENGTH)
 
     _check_spaces = field_validator("spaces", mode="before")(_space_list)
 
@@ -464,6 +465,13 @@ class ChatRequest(_KnownFieldsOnly):
     @field_validator("model", "llm_url", "llm_api_key", mode="before")
     @classmethod
     def _whole_characters(cls, value, info):
+        # A key over the length limit is refused for its length, without being read.
+        if (
+            info.field_name == "llm_api_key"
+            and isinstance(value, str)
+            and len(value) > LLM_API_KEY_MAX_LENGTH
+        ):
+            return value
         _refuse(input_checks.half_a_character(info.field_name, value))
         return value
 

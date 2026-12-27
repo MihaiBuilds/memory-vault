@@ -28,6 +28,8 @@ import secrets
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import replace
+from itertools import groupby
+from operator import itemgetter
 
 import httpx
 from fastapi import APIRouter, Depends
@@ -537,6 +539,92 @@ async def chat(req: ChatRequest) -> ChatResponse:
 
 
 # ---------------------------------------------------------------------------
+# What the stream says when there is no answer
+# ---------------------------------------------------------------------------
+
+
+_NO_TEXT = "The model returned no text. Make sure a model is loaded in LM Studio."
+_ONLY_REASONING = (
+    "The model sent only its reasoning, no answer. Try a non-thinking model (Qwen2.5, Llama 3)."
+)
+_MODEL_WORDS_SHOWN = 300
+# How much of the model's words is read, far more than is shown.
+_MODEL_WORDS_READ = 4_000
+
+
+class _ModelError(Exception):
+    """The model server sent an error in its stream. The text is ready to show."""
+
+
+# A character written another way: \/, \" or \\ as in a JSON string, \u00XX as
+# there too, or %XX as in a URL.
+_WRITTEN_OTHERWISE = re.compile(r'\\(["\\/])|(?:\\u00|%)([0-9a-fA-F]{2})')
+# The most characters one character of the key can be written with (\u00XX).
+_LONGEST_WRITING = 6
+
+
+def _readings(text: str, start: int) -> list[tuple[str, int]]:
+    """What `text` can say at `start`: each character, and how long it is written."""
+    readings = [(text[start], 1)]
+    if written := _WRITTEN_OTHERWISE.match(text, start):
+        short, code = written.groups()
+        readings.append((short or chr(int(code, 16)), written.end() - start))
+    return readings
+
+
+def _starred(text: str, llm_api_key: str | None) -> str:
+    """The start of `text`, with every stretch that reads as the key shown as ***.
+
+    Each character of the key may be written as it is or in one of the other ways
+    above, in any mixture. A set of places in the key is held as the bits of one
+    int, so the work grows with the length of the text read and only slowly with
+    the length of the key.
+    """
+    if not llm_api_key:
+        return text[:_MODEL_WORDS_READ]
+    size = len(llm_api_key)
+    read = text[: _MODEL_WORDS_READ + _LONGEST_WRITING * size]
+    readings = [_readings(read, start) for start in range(len(read))]
+    places: dict[str, int] = {}
+    for place, char in enumerate(llm_api_key):
+        places[char] = places.get(char, 0) | 1 << place
+
+    # before[i] has bit k when the first k characters of the key end at i.
+    before = [0] * (len(read) + 1)
+    for start, found in enumerate(readings):
+        if start < _MODEL_WORDS_READ:
+            before[start] |= 1
+        for char, length in found:
+            before[start + length] |= (before[start] & places.get(char, 0)) << 1
+
+    # after[i] has bit k when the key from its character k on can be read from i.
+    after = [1 << size] * (len(read) + 1)
+    covered = bytearray(len(read))
+    for start in reversed(range(len(read))):
+        for char, length in readings[start]:
+            onwards = places.get(char, 0) & (after[start + length] >> 1)
+            after[start] |= onwards
+            if before[start] & onwards:
+                covered[start : start + length] = b"\x01" * length
+    return "".join(
+        "***" if hidden else "".join(char for char, _ in run)
+        for hidden, run in groupby(
+            zip(read[:_MODEL_WORDS_READ], covered[:_MODEL_WORDS_READ], strict=True),
+            key=itemgetter(1),
+        )
+    )
+
+
+def _model_error(error: object, llm_api_key: str | None) -> _ModelError:
+    """The model server's `error`, as the text the chat shows."""
+    words = error.get("message") if isinstance(error, dict) else error
+    if not isinstance(words, str) or not words.strip():
+        return _ModelError("The model reported an error.")
+    shown = _starred(words, llm_api_key)[:_MODEL_WORDS_SHOWN]
+    return _ModelError(f"The model reported an error: {shown}")
+
+
+# ---------------------------------------------------------------------------
 # POST /api/chat/stream — SSE
 # ---------------------------------------------------------------------------
 
@@ -550,10 +638,15 @@ async def _stream_openai_compat(
     url: str,
     headers: dict,
     payload: dict,
+    *,
+    llm_api_key: str | None = None,
+    reasoning: list[bool] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Yield text deltas from an OpenAI-compatible streaming response.
 
-    Buffers <think>...</think> blocks so chain-of-thought never reaches the UI.
+    Buffers <think>...</think> blocks so chain-of-thought never reaches the UI,
+    and notes in `reasoning` that reasoning was seen, there or in a field of
+    its own.
     """
     payload = {**payload, "stream": True}
     in_think = False
@@ -571,11 +664,16 @@ async def _stream_openai_compat(
                 obj = json.loads(data)
             except json.JSONDecodeError:
                 continue
+            if obj.get("error"):
+                raise _model_error(obj["error"], llm_api_key)
             choices = obj.get("choices") or []
             if not choices:
                 continue
             delta = choices[0].get("delta") or {}
             piece = delta.get("content") or ""
+            apart = delta.get("reasoning") or delta.get("reasoning_content")
+            if apart and reasoning is not None:
+                reasoning.append(True)
             if not piece:
                 continue
 
@@ -601,6 +699,8 @@ async def _stream_openai_compat(
                         yield emit
                     buffer = buffer[open_idx + len("<think>") :]
                     in_think = True
+                    if reasoning is not None:
+                        reasoning.append(True)
                 else:
                     close_idx = buffer.find("</think>")
                     if close_idx == -1:
@@ -621,6 +721,9 @@ async def _stream_native_lmstudio(
     url: str,
     headers: dict,
     payload: dict,
+    *,
+    llm_api_key: str | None = None,
+    reasoning: list[bool] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Stream from LM Studio native /api/v1/chat. With reasoning='off' there
     is no <think> output to filter, so we just forward content deltas.
@@ -643,14 +746,20 @@ async def _stream_native_lmstudio(
             except json.JSONDecodeError:
                 continue
             # LM Studio native streams events with a "type" field; message
-            # deltas carry text in "delta" or "content".
+            # deltas carry text in "delta" or "content". An "error" event is
+            # still followed by "chat.end".
+            if obj.get("type") == "error":
+                raise _model_error(obj.get("error"), llm_api_key)
+            if obj.get("type") == "reasoning.delta":
+                if reasoning is not None and (obj.get("content") or obj.get("delta")):
+                    reasoning.append(True)
             if obj.get("type") in ("message.delta", "response.output_text.delta"):
-                piece = obj.get("delta") or obj.get("content") or ""
-                if piece:
+                piece = obj.get("delta") or obj.get("content")
+                if isinstance(piece, str) and piece:
                     yield piece
             elif obj.get("type") == "message":
-                piece = obj.get("content") or ""
-                if piece:
+                piece = obj.get("content")
+                if isinstance(piece, str) and piece:
                     yield piece
 
 
@@ -706,13 +815,18 @@ async def chat_stream(req: ChatRequest):
                         "store": False,
                     }
                     use_native = True
+                    answered = False
+                    reasoning: list[bool] = []
                     try:
                         async for piece in _stream_native_lmstudio(
                             client,
                             native_url,
                             headers,
                             native_payload,
+                            llm_api_key=req.llm_api_key,
+                            reasoning=reasoning,
                         ):
+                            answered = answered or bool(str(piece).strip())
                             yield _sse({"type": "delta", "text": piece})
                     except httpx.HTTPStatusError as e:
                         # Same 400 case as the non-streaming path above (#245).
@@ -738,8 +852,16 @@ async def chat_stream(req: ChatRequest):
                             openai_url,
                             headers,
                             openai_payload,
+                            llm_api_key=req.llm_api_key,
+                            reasoning=reasoning,
                         ):
+                            answered = answered or bool(str(piece).strip())
                             yield _sse({"type": "delta", "text": piece})
+
+                if not answered:
+                    message = _ONLY_REASONING if reasoning else _NO_TEXT
+                    yield _sse({"type": "error", "message": message})
+                    return
 
                 yield _sse(
                     {
@@ -749,6 +871,8 @@ async def chat_stream(req: ChatRequest):
                     }
                 )
 
+            except _ModelError as e:
+                yield _sse({"type": "error", "message": str(e)})
             except httpx.ConnectError:
                 yield _sse(
                     {

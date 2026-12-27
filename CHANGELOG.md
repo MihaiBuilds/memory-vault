@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the accepted ones, like `recall`.
 - A file upload that sends `space` twice or as a file, or a second `file` to
   `/api/ingest/file`, is refused. So is a chat model key with white space,
-  control or non-ASCII characters.
+  control or non-ASCII characters, or longer than 4,096 characters.
 - Dependency updates: `fastapi` ≥0.168.3, `uvicorn` ≥0.58.0,
   `python-multipart` ≥0.0.37, `psycopg-pool` ≥3.3.4.
 - `POST /api/ingest/files` lists the files in upload order and judges each one
@@ -36,9 +36,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `memory-vault status` and `space list` no longer count forgotten memories;
   `status` shows them on a line of their own. Searches from the command line
   count in the search statistics; their text is not stored.
+- The dashboard opens without the token form when login is off.
 
 ### Fixed
 
+- Chat says so when the model returns no text or reports an error. A failed
+  question goes back into the field and is left out of the next request.
+- Search and Chat show readable errors, and Search no longer shows old results
+  under new settings.
+- Ingest keeps what you typed when you switch tabs, refuses other file types on
+  drop, offers a retry, and tells stored files from unchanged ones.
+- Graph shows new data right after an import and says when a filter matches
+  nothing.
+- Stats shows a database outage, and the login page says when a token was not
+  accepted.
+- Form fields have labels, each page has its own title, and files can be chosen
+  with the keyboard.
 - A file upload answers 503 when the database cannot be reached, instead of
   400. In a batch, the file's `error` says so.
 - A 500 answer carries `X-Request-ID`, and so does its line in the log.
