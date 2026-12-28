@@ -23,10 +23,10 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from memory_vault.logging_config import get_log_file
 from memory_vault.redaction import MV_TOKEN, redact_secrets
@@ -261,9 +261,11 @@ _NOT_WRITABLE = (errno.EACCES, errno.EPERM, errno.EROFS)
 
 def _try_writing(folder: Path) -> None:
     """Make a file in `folder` and remove it: permission bits don't tell it all."""
-    handle, name = tempfile.mkstemp(dir=folder)
-    os.close(handle)
-    os.unlink(name)
+    # One try: `tempfile.mkstemp` can try a denied folder so often that it seems to hang.
+    probe = folder / f"memory-vault-write-test-{uuid4().hex}"
+    with probe.open("x"):
+        pass
+    probe.unlink()
 
 
 def _cannot_write(folder: Path, error: Exception) -> BundleError:

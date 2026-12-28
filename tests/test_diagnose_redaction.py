@@ -12,6 +12,7 @@ import io
 import json
 import os
 import socket
+import tempfile
 import time
 import zipfile
 
@@ -393,15 +394,20 @@ class TestTracebackWarning:
         assert self.WARNING not in out
 
 
-def _read_only(monkeypatch, *folders):
-    """Writing inside `folders` fails as on a read-only file system, also for root."""
+def _read_only(monkeypatch, *folders, code=errno.EROFS):
+    """Writing inside `folders` fails as on a read-only file system, also for root.
+
+    Returns the list of the refused paths, one for each try.
+    """
     real_open, real_os_open, real_mkdir = io.open, os.open, os.mkdir
+    refused = []
 
     def refuse(path):
         if not isinstance(path, int):
             where = os.path.abspath(os.fsdecode(path))
             if any(where.startswith(os.path.join(str(f), "")) for f in folders):
-                raise OSError(errno.EROFS, os.strerror(errno.EROFS), where)
+                refused.append(where)
+                raise OSError(code, os.strerror(code), where)
 
     def fake_open(file, mode="r", *args, **kwargs):
         if set(mode) & set("wax+"):
@@ -420,6 +426,7 @@ def _read_only(monkeypatch, *folders):
     monkeypatch.setattr(io, "open", fake_open)
     monkeypatch.setattr(os, "open", fake_os_open)
     monkeypatch.setattr(os, "mkdir", fake_mkdir)
+    return refused
 
 
 class TestWhereTheZipGoes:
@@ -488,6 +495,19 @@ class TestWhereTheZipGoes:
         assert str(out_dir) in self._fails_with(capsys, out_dir)
         assert not list(named.iterdir())
         assert not list(logs.glob("*.zip"))
+
+    def test_a_denied_folder_gets_one_try(self, folders, tmp_path, monkeypatch, capsys):
+        named = tmp_path / "named"
+        named.mkdir()
+        with monkeypatch.context() as patch:
+            refused = _read_only(patch, named, code=errno.EACCES)
+            # `tempfile.mkstemp` tries again after a denial where os.name is "nt".
+            patch.setattr(os, "name", "nt")
+            patch.setattr(tempfile, "TMP_MAX", 5)
+            error = self._fails_with(capsys, named)
+        assert len(refused) == 1, refused
+        assert os.strerror(errno.EACCES) in error
+        assert not list(named.iterdir())
 
     def test_a_named_folder_that_is_a_file(self, folders, tmp_path, capsys):
         named = tmp_path / "a-file"
