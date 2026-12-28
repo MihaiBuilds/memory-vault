@@ -34,88 +34,117 @@ jobs:
           fetch-depth: 0
 
       - name: Scan
-        env:
-          # Through the environment, never interpolated into the script. A PR
-          # title containing a backtick or $( would otherwise be executed.
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          ISSUE_TITLE: ${{ github.event.issue.title }}
-          ISSUE_BODY: ${{ github.event.issue.body }}
-          RELEASE_NAME: ${{ github.event.release.name }}
-          RELEASE_BODY: ${{ github.event.release.body }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # The texts are read from the event file, not passed through `env:`.
+        # GitHub prints a step's `env:` at the top of its log, and with it the
+        # whole title and body. They are never interpolated into the script
+        # either: a title containing a backtick or $( would be executed.
+        #
         # Actions runs `bash -e` by default, which aborts on the first non-zero
-        # exit. This script inspects grep's exit code deliberately — 1 means "no
-        # match" and is the normal case — so errexit has to be off or the script
-        # dies silently on the first clean pattern. Failure is signalled by
-        # explicit `exit 1` instead.
+        # exit. This script inspects exit codes itself — grep's 1 means "no
+        # match" and is the normal case — so errexit has to be off. Failure is
+        # signalled by explicit `exit 1` instead.
         shell: bash --noprofile --norc {0}
         run: |
           set -uo pipefail
+          # Bytes, so that text which is not valid UTF-8 is searched too.
+          export LC_ALL=C
 
           PATTERNS=".github/leak-patterns.txt"
 
-          # Fail closed. A missing or empty pattern file means the gate is not
-          # doing anything, and a gate that silently does nothing is worse than
-          # no gate — it produces a green check that means nothing.
-          if [ ! -f "$PATTERNS" ]; then
-            echo "::error::$PATTERNS is missing — the leak gate cannot run."
+          # Fail closed. A gate that silently does nothing is worse than no gate
+          # — it produces a green check that means nothing.
+          fail() {
+            echo "::error::$1"
             exit 1
-          fi
+          }
 
-          mapfile -t RULES < <(grep -vE '^[[:space:]]*(#|$)' "$PATTERNS" || true)
-          if [ "${#RULES[@]}" -eq 0 ]; then
-            echo "::error::$PATTERNS defines no patterns — refusing to pass vacuously."
-            exit 1
-          fi
+          [ -f "$PATTERNS" ] || fail "$PATTERNS is missing — the leak gate cannot run."
+
+          # Each entry is `<line number>:<pattern>`.
+          mapfile -t RULES < <(grep -nvE '^[[:space:]]*(#|$)' "$PATTERNS" || true)
+          [ "${#RULES[@]}" -gt 0 ] || fail "$PATTERNS defines no patterns — refusing to pass vacuously."
 
           # Validate every pattern before scanning anything. grep exits 1 for
-          # "no match" and 2 for "bad regex", and only the second is a problem —
-          # so the exit code has to be captured and compared, not just tested for
-          # truthiness. Getting this wrong rejects every valid pattern instead.
-          for rule in "${RULES[@]}"; do
-            printf '' | grep -Eq "$rule" 2>/dev/null
-            status=$?
-            if [ "$status" -gt 1 ]; then
-              echo "::error::Invalid pattern in $PATTERNS: $rule"
-              exit 1
-            fi
+          # "no match" and 2 for "bad regex", and only the second is a problem.
+          for entry in "${RULES[@]}"; do
+            printf '' | grep -Eq -e "${entry#*:}" 2>/dev/null
+            [ "$?" -le 1 ] || fail "Invalid pattern in line ${entry%%:*} of $PATTERNS."
           done
 
           echo "Loaded ${#RULES[@]} pattern(s)."
 
+          EVENT="${GITHUB_EVENT_PATH:-}"
+          [ -f "$EVENT" ] || fail "There is no event file — the leak gate cannot run."
+          KIND="$(jq -r 'if .pull_request then "pr" elif .issue then "issue" elif .release then "release" else "none" end' "$EVENT" 2>/dev/null)" \
+            || fail "The event file cannot be read."
+
+          TMP="$(mktemp -d)" || fail "No temporary folder."
           FOUND=0
 
-          scan_text() {
-            local label="$1" text="$2"
-            [ -z "$text" ] && return 0
-            for rule in "${RULES[@]}"; do
-              local hits
-              hits="$(printf '%s' "$text" | grep -Eoi "$rule" | sort -u || true)"
-              if [ -n "$hits" ]; then
+          # Prints the place and the rule, never the text: this log is public.
+          # $3, when given, holds the place of each line of $2.
+          scan_file() {
+            local label="$1" file="$2" places="${3:-}" entry lines line place at=()
+            [ -z "$places" ] || mapfile -t at < "$places"
+            for entry in "${RULES[@]}"; do
+              # With pipefail this is grep's own exit code: 1 is "no match".
+              lines="$(grep -anEi -e "${entry#*:}" "$file" | cut -d: -f1)"
+              [ "$?" -le 1 ] || fail "The search failed."
+              for line in $lines; do
                 FOUND=1
-                while IFS= read -r hit; do
-                  echo "::error::$label contains an internal reference: $hit"
-                done <<< "$hits"
-              fi
+                place="$label, line $line"
+                [ -z "$places" ] || place="${at[line-1]}"
+                # GitHub decodes %0A in this line; a file name may contain it.
+                place="${place//%/%25}"
+                echo "::error::$place: rule in line ${entry%%:*} of $PATTERNS"
+              done
             done
           }
 
-          scan_text "PR title"      "${PR_TITLE:-}"
-          scan_text "PR body"       "${PR_BODY:-}"
-          scan_text "Issue title"   "${ISSUE_TITLE:-}"
-          scan_text "Issue body"    "${ISSUE_BODY:-}"
-          scan_text "Release name"  "${RELEASE_NAME:-}"
-          scan_text "Release body"  "${RELEASE_BODY:-}"
+          # One field of the event. A field without a text (null) is empty.
+          scan_field() {
+            jq -r "$2 // \"\"" "$EVENT" > "$TMP/text" 2>/dev/null || fail "The event file cannot be read."
+            scan_file "$1" "$TMP/text"
+          }
+
+          case "$KIND" in
+            pr)
+              scan_field "PR title" .pull_request.title
+              scan_field "PR body" .pull_request.body
+              ;;
+            issue)
+              scan_field "Issue title" .issue.title
+              scan_field "Issue body" .issue.body
+              ;;
+            release)
+              scan_field "Release name" .release.name
+              scan_field "Release body" .release.body
+              ;;
+            *) fail "The event has no pull request, issue or release." ;;
+          esac
 
           # Added lines in the diff. Only additions — an existing match should be
           # fixed deliberately, not block every PR that happens to touch the file.
-          if [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ]; then
-            ADDED="$(git diff "$BASE_SHA" "$HEAD_SHA" --unified=0 \
-                      -- . ':(exclude).github/leak-patterns.txt' \
-                     | grep -E '^\+' | grep -vE '^\+\+\+' || true)"
-            scan_text "Changed files" "$ADDED"
+          if [ "$KIND" = pr ]; then
+            BASE_SHA="$(jq -r '.pull_request.base.sha // ""' "$EVENT")"
+            HEAD_SHA="$(jq -r '.pull_request.head.sha // ""' "$EVENT")"
+            [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] || fail "The event names no commits to compare."
+            git diff --unified=0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ \
+              "$BASE_SHA" "$HEAD_SHA" -- . ':(exclude).github/leak-patterns.txt' > "$TMP/diff" 2>/dev/null \
+              || fail "git diff failed."
+            # Added lines go to one file, their places to another. The line
+            # counts in each @@ header tell a changed line that starts with
+            # "++ " from a file header.
+            : > "$TMP/added"
+            : > "$TMP/places"
+            awk -v added="$TMP/added" -v places="$TMP/places" '
+              function count(part,  n, bits) { n = split(part, bits, ","); return n > 1 ? bits[2] : 1 }
+              old > 0 && /^-/   { old--; next }
+              new > 0 && /^\+/  { new--; print substr($0, 2) > added; print file ", line " at++ > places; next }
+              /^\+\+\+ /        { file = substr($0, 5); sub(/\t$/, "", file); sub(/^b\//, "", file); sub(/^"b\//, "\"", file) }
+              /^@@ /            { old = count($2); new = count($3); at = substr($3, 2) + 0 }
+            ' "$TMP/diff" || fail "The diff cannot be read."
+            scan_file "Changed files" "$TMP/added" "$TMP/places"
           fi
 
           if [ "$FOUND" -ne 0 ]; then
