@@ -27,6 +27,8 @@ Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.yml) — it walk
 
 ```bash
 docker compose exec app memory-vault diagnose
+# then copy the zip out, with the file name the command printed:
+docker compose cp app:/var/log/memory-vault/<file> .
 ```
 
 (Or `memory-vault diagnose` directly if you're running on the host.)

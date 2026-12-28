@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An upload that ends before it is complete is refused with a clear error, and
   nothing of it is stored. Before, some of its files could be stored, or a file
   could land in the `default` space.
+- `docker compose exec app memory-vault diagnose` works again with the shipped
+  compose file.
 - Chat says so when the model returns no text or reports an error. A failed
   question goes back into the field and is left out of the next request.
 - Search and Chat show readable errors, and Search no longer shows old results

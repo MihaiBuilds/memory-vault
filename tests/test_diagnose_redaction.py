@@ -7,7 +7,10 @@ the secondary sweep that scrubs accidental leaks before zipping.
 
 from __future__ import annotations
 
+import errno
+import io
 import json
+import os
 import socket
 import time
 import zipfile
@@ -388,3 +391,116 @@ class TestTracebackWarning:
     def test_a_log_without_one_is_not(self, tmp_path, monkeypatch, capsys):
         out = self._printed(tmp_path, monkeypatch, capsys, '{"event": "ok"}\n')
         assert self.WARNING not in out
+
+
+def _read_only(monkeypatch, *folders):
+    """Writing inside `folders` fails as on a read-only file system, also for root."""
+    real_open, real_os_open, real_mkdir = io.open, os.open, os.mkdir
+
+    def refuse(path):
+        if not isinstance(path, int):
+            where = os.path.abspath(os.fsdecode(path))
+            if any(where.startswith(os.path.join(str(f), "")) for f in folders):
+                raise OSError(errno.EROFS, os.strerror(errno.EROFS), where)
+
+    def fake_open(file, mode="r", *args, **kwargs):
+        if set(mode) & set("wax+"):
+            refuse(file)
+        return real_open(file, mode, *args, **kwargs)
+
+    def fake_os_open(path, flags, *args, **kwargs):
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            refuse(path)
+        return real_os_open(path, flags, *args, **kwargs)
+
+    def fake_mkdir(path, *args, **kwargs):
+        refuse(path)
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", fake_open)
+    monkeypatch.setattr(os, "open", fake_os_open)
+    monkeypatch.setattr(os, "mkdir", fake_mkdir)
+
+
+class TestWhereTheZipGoes:
+    @pytest.fixture
+    def folders(self, tmp_path, monkeypatch):
+        """The current folder and the log's folder, apart."""
+        here, logs = tmp_path / "here", tmp_path / "logs"
+        here.mkdir()
+        logs.mkdir()
+        (logs / "app.jsonl").write_text('{"event": "ok"}\n')
+        monkeypatch.chdir(here)
+        monkeypatch.setenv("LOG_FILE", str(logs / "app.jsonl"))
+        monkeypatch.setattr(diagnose, "_run", lambda cmd, timeout=10.0: (0, ""))
+        monkeypatch.setattr(diagnose, "_has_docker", lambda: False)
+        return here, logs
+
+    def _fails_with(self, capsys, out_dir=None) -> str:
+        with pytest.raises(SystemExit) as stop:
+            diagnose.cli_diagnose(out_dir)
+        assert stop.value.code == 1
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert len(printed.err.splitlines()) == 1
+        return printed.err
+
+    def test_a_writable_current_folder_gets_the_zip(self, folders, capsys):
+        here, logs = folders
+        diagnose.cli_diagnose()
+        (made,) = here.iterdir()
+        assert made.suffix == ".zip"
+        assert f"Diagnostic bundle written: {made}" in capsys.readouterr().out
+        assert [p.name for p in logs.iterdir()] == ["app.jsonl"]
+
+    def test_next_to_the_log_when_the_current_folder_is_read_only(
+        self, folders, monkeypatch, capsys
+    ):
+        here, logs = folders
+        _read_only(monkeypatch, here)
+        diagnose.cli_diagnose()
+        (made,) = logs.glob("*.zip")
+        assert f"Diagnostic bundle written: {made}" in capsys.readouterr().out
+        with zipfile.ZipFile(made) as zf:
+            assert "app.jsonl" in zf.namelist()
+        assert sorted(p.name for p in logs.iterdir()) == ["app.jsonl", made.name]
+        assert not list(here.iterdir())
+
+    def test_both_folders_read_only(self, folders, monkeypatch, capsys):
+        here, logs = folders
+        _read_only(monkeypatch, here, logs)
+        assert "--out-dir" in self._fails_with(capsys)
+        assert [p.name for p in logs.iterdir()] == ["app.jsonl"]
+
+    def test_read_only_and_no_log_file(self, folders, monkeypatch, capsys):
+        here, logs = folders
+        monkeypatch.setenv("LOG_FILE", str(logs / "none.jsonl"))
+        _read_only(monkeypatch, here)
+        assert "--out-dir" in self._fails_with(capsys)
+
+    @pytest.mark.parametrize("below", ["", "new"])
+    def test_a_named_folder_that_is_read_only(self, folders, tmp_path, monkeypatch, capsys, below):
+        _, logs = folders
+        named = tmp_path / "named"
+        named.mkdir()
+        _read_only(monkeypatch, named)
+        out_dir = named / below if below else named
+        assert str(out_dir) in self._fails_with(capsys, out_dir)
+        assert not list(named.iterdir())
+        assert not list(logs.glob("*.zip"))
+
+    def test_a_named_folder_that_is_a_file(self, folders, tmp_path, capsys):
+        named = tmp_path / "a-file"
+        named.write_text("x")
+        assert str(named) in self._fails_with(capsys, named)
+
+    def test_a_full_disk_leaves_no_zip_behind(self, folders, monkeypatch, capsys):
+        here, logs = folders
+
+        def full(*args, **kwargs):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+        monkeypatch.setattr(zipfile.ZipFile, "writestr", full)
+        assert os.strerror(errno.ENOSPC) in self._fails_with(capsys)
+        assert not list(here.iterdir())
+        assert not list(logs.glob("*.zip"))

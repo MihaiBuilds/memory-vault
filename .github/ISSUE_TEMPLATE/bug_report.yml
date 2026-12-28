@@ -57,6 +57,8 @@ body:
 
         ```bash
         docker compose exec app memory-vault diagnose
+        # then copy the zip out, with the file name the command printed:
+        docker compose cp app:/var/log/memory-vault/<file> .
         # or, on the host:
         memory-vault diagnose
         ```

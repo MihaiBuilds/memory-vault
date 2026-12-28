@@ -18,12 +18,14 @@ import os
 import subprocess
 import sys
 
+import psycopg
 import pytest
 import structlog
 from httpx import ASGITransport, AsyncClient
 from uvicorn.config import LOGGING_CONFIG
 
 from memory_vault.api.app import create_app
+from memory_vault.api.request_guard import RequestGuard
 from memory_vault.logging_config import configure_logging, install_record_rules
 
 MARKER = "CANARY-words-of-a-user"
@@ -525,3 +527,31 @@ async def test_a_failed_health_check_says_why_without_secrets(lines, monkeypatch
     [line] = lines.of("memory_vault.models.db")
     assert "connection refused" in line
     assert PASSWORD not in line
+
+
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+async def test_a_failed_token_lookup(lines, monkeypatch, level):
+    monkeypatch.setenv("LOG_LEVEL", level)
+    logger = logging.getLogger("memory_vault.api.request_guard")
+    before = logger.level
+    logger.setLevel(level)
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    guard = RequestGuard(None, requests_per_minute=60)
+    try:
+        raise psycopg.OperationalError(MARKER)
+    except psycopg.OperationalError as error:
+        await guard._lookup_failed(send, error)
+    finally:
+        logger.setLevel(before)
+
+    assert sent[0]["status"] == 503
+    (line,) = lines.of(logger.name)
+    if level == "DEBUG":
+        assert line.startswith(f"Token lookup could not reach the database: {MARKER}")
+        assert "Traceback (most recent call last)" in line
+    else:
+        assert line == "Token lookup could not reach the database: OperationalError"

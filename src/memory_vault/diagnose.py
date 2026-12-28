@@ -15,6 +15,7 @@ primary protection — see src/logging_config.py docstring.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import platform
@@ -22,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -249,23 +251,86 @@ def collect_bundle() -> dict[str, str]:
     return sections
 
 
+class BundleError(Exception):
+    """The bundle can't be written. The message is one line for the user."""
+
+
+# What a write gets where the folder itself can't be written to.
+_NOT_WRITABLE = (errno.EACCES, errno.EPERM, errno.EROFS)
+
+
+def _try_writing(folder: Path) -> None:
+    """Make a file in `folder` and remove it: permission bits don't tell it all."""
+    handle, name = tempfile.mkstemp(dir=folder)
+    os.close(handle)
+    os.unlink(name)
+
+
+def _cannot_write(folder: Path, error: Exception) -> BundleError:
+    reason = getattr(error, "strerror", None) or str(error)
+    return BundleError(f"Can't write the diagnostic bundle to {folder}: {reason}")
+
+
+def _bundle_folder(out_dir: Path | None) -> Path:
+    """The folder for the zip, tried before anything is collected.
+
+    A folder the user named is the only one tried. Without one it is the current
+    folder or, where that can't be written to, the log file's folder.
+    """
+    folder = out_dir
+    try:
+        if folder is not None:
+            folder.mkdir(parents=True, exist_ok=True)
+        else:
+            folder = Path.cwd()
+        _try_writing(folder)
+        return folder
+    except OSError as error:
+        if out_dir is not None or error.errno not in _NOT_WRITABLE:
+            raise _cannot_write(folder or Path("."), error) from error
+
+    log_file = get_log_file()
+    if log_file is not None:
+        try:
+            _try_writing(log_file.parent)
+            return log_file.parent.resolve()
+        except OSError:
+            pass
+    raise BundleError(
+        "Can't write the diagnostic bundle: neither the current folder nor the log "
+        "file's folder can take it. Name a folder with --out-dir."
+    )
+
+
 def write_bundle(out_dir: Path | None = None) -> Path:
     """Write the bundle to a timestamped zip and return the path."""
-    out_dir = out_dir or Path.cwd()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = _bundle_folder(out_dir)
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     zip_path = out_dir / f"memory-vault-diagnostic-{stamp}.zip"
 
     sections = collect_bundle()
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for name, text in sections.items():
-            zf.writestr(name, text)
+    try:
+        zf = zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED)
+        try:
+            with zf:
+                for name, text in sections.items():
+                    zf.writestr(name, text)
+        except BaseException:
+            # A half-written zip would pass for a bundle.
+            zip_path.unlink(missing_ok=True)
+            raise
+    except OSError as error:
+        raise _cannot_write(out_dir, error) from error
 
     return zip_path
 
 
 def cli_diagnose(out_dir: Path | None = None) -> None:
-    path = write_bundle(out_dir)
+    try:
+        path = write_bundle(out_dir)
+    except BundleError as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)
     size_kb = path.stat().st_size / 1024
     print(f"Diagnostic bundle written: {path}  ({size_kb:.1f} KB)")
     print("Contents are auto-redacted (bearer tokens, passwords, mv_ tokens).")

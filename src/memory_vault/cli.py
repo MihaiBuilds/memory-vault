@@ -235,7 +235,10 @@ def main() -> None:
     p_diag.add_argument(
         "--out-dir",
         default=None,
-        help="Directory to write the zip into (default: current directory)",
+        help=(
+            "Directory to write the zip into (default: current directory, or the "
+            "log file's folder if that can't be written to)"
+        ),
     )
 
     args = parser.parse_args()
