@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Text with a NUL character or half a character, a wrong id, a page number that
   is too large and a date out of range get a clear error instead of a server
   error. Text of only spaces is no longer stored.
+- A pre-release tag no longer moves the `latest` image tag.
 
 - **spaCy loads on first use instead of at import.** The extractor called
   `spacy.load()` while the module was being imported, so the MCP server and the
