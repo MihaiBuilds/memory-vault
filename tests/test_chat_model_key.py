@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from memory_vault import input_checks
 from memory_vault.api.routers import chat as chat_router
 
 KEY = "SECRET-KEY-7f3a"
@@ -32,6 +33,7 @@ BAD_KEYS = {
 
 class _FakeModel(BaseHTTPRequestHandler):
     seen: list[str] = []
+    authorization: list[str | None] = []
 
     def log_message(self, *args):
         pass
@@ -50,6 +52,7 @@ class _FakeModel(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.seen.append(self.path)
+        self.authorization.append(self.headers.get("Authorization"))
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self._send(json.dumps({"output": [{"type": "message", "content": "an answer"}]}))
 
@@ -59,6 +62,7 @@ def model() -> Iterator[str]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeModel)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     _FakeModel.seen = []
+    _FakeModel.authorization = []
     host, port = server.server_address
     try:
         yield f"http://{host}:{port}"
@@ -120,3 +124,45 @@ async def test_an_ordinary_key_still_reaches_the_model(client, auth_headers, mod
 
     assert r.status_code == 200
     assert "/v1/models" in _FakeModel.seen
+
+
+@pytest.mark.parametrize("path", ROUTES)
+async def test_a_key_of_4096_characters_is_sent_whole(client, auth_headers, model, memory, path):
+    r = await client.post(
+        path,
+        headers=auth_headers,
+        json={"question": "Who wrote notes?", "llm_url": model, "llm_api_key": "k" * 4096},
+    )
+
+    assert r.status_code == 200, r.text
+    assert _FakeModel.authorization == ["Bearer " + "k" * 4096]
+
+
+@pytest.mark.parametrize("path", ROUTES)
+async def test_a_key_of_4097_characters_is_refused(
+    client, auth_headers, model, memory, monkeypatch, caplog, path
+):
+    read = []
+
+    def _noting(field, value):
+        if field == "llm_api_key":
+            read.append(field)
+
+    monkeypatch.setattr(input_checks, "half_a_character", _noting)
+    monkeypatch.setattr(input_checks, "unsendable_key", _noting)
+    caplog.set_level(logging.DEBUG)
+
+    r = await client.post(
+        path,
+        headers=auth_headers,
+        json={"question": "Who wrote notes?", "llm_url": model, "llm_api_key": "k" * 4097},
+    )
+
+    assert r.status_code == 422, r.text
+    [error] = r.json()["detail"]
+    assert error["loc"] == ["body", "llm_api_key"]
+    assert error["msg"] == "String should have at most 4096 characters"
+    assert "k" * 20 not in r.text
+    assert "k" * 20 not in _written(caplog)
+    assert read == []
+    assert _FakeModel.seen == []

@@ -102,6 +102,7 @@ export default function GraphPage() {
         onSelect={setSelectedId}
         onClosePanel={() => setSelectedId(null)}
         maxNodes={debouncedMaxNodes}
+        filtered={space !== '' || type !== '' || debouncedMinMentions > 1}
       />
     </div>
   )
@@ -254,10 +255,22 @@ interface GraphBodyProps {
   onSelect: (id: string) => void
   onClosePanel: () => void
   maxNodes: number
+  filtered: boolean
 }
 
-function GraphBody({ query, selectedId, onSelect, onClosePanel, maxNodes }: GraphBodyProps) {
-  if (query.isLoading && !query.data) {
+function GraphBody({
+  query,
+  selectedId,
+  onSelect,
+  onClosePanel,
+  maxNodes,
+  filtered,
+}: GraphBodyProps) {
+  // An empty answer kept from other filters says nothing about these ones.
+  if (
+    (query.isLoading && !query.data) ||
+    (query.isPlaceholderData && query.data?.nodes.length === 0)
+  ) {
     return <LoadingState />
   }
 
@@ -272,7 +285,7 @@ function GraphBody({ query, selectedId, onSelect, onClosePanel, maxNodes }: Grap
 
   const data = query.data
   if (!data || data.nodes.length === 0) {
-    return <EmptyState />
+    return filtered ? <NoMatchState /> : <EmptyState />
   }
 
   return (
@@ -645,6 +658,14 @@ function LoadingState() {
   return (
     <div className="flex items-center justify-center min-h-[400px]">
       <div className="text-text2 text-sm">Building graph…</div>
+    </div>
+  )
+}
+
+function NoMatchState() {
+  return (
+    <div className="flex flex-col items-center justify-center min-h-[400px] text-center px-4">
+      <h2 className="text-lg font-semibold text-text">No entities match these filters</h2>
     </div>
   )
 }

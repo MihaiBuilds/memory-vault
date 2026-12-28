@@ -52,6 +52,7 @@ export default function BrowsePage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['chunks'] })
       qc.invalidateQueries({ queryKey: ['spaces'] })
+      qc.invalidateQueries({ queryKey: ['graph'] })
       setConfirmId(null)
     },
   })
@@ -117,6 +118,7 @@ export default function BrowsePage() {
             onChange={(e) => setSpace(e.target.value)}
             className="bg-bg border border-border rounded-md px-2 py-2 text-sm text-text"
             disabled={spacesQuery.isPending}
+            aria-label="Space"
           >
             <option value="">All spaces</option>
             {spacesQuery.data?.spaces.map((s) => (
@@ -128,6 +130,7 @@ export default function BrowsePage() {
           <select
             value={sort}
             onChange={(e) => setSort(e.target.value as 'recent' | 'importance')}
+            aria-label="Sort order"
             className="bg-bg border border-border rounded-md px-2 py-2 text-sm text-text"
           >
             <option value="recent">Sort: recent</option>
