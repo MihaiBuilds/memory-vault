@@ -1,10 +1,10 @@
 """Spaces are created on first write, with the same name rules as elsewhere."""
 
 import asyncio
-import json
 
 import pytest
 import pytest_asyncio
+from mcp.server.mcpserver.exceptions import ToolError
 
 from memory_vault.mcp import server as mcp_server
 from memory_vault.models.db import execute_query, fetch_all, fetch_one
@@ -220,9 +220,7 @@ class TestMcpRememberStillRefusesUnknownSpaces:
     """
 
     async def test_remember_into_a_missing_space_does_not_create_it(self):
-        raw = await mcp_server.remember("some memory", space="never-created-by-mcp")
-        result = json.loads(raw)
+        with pytest.raises(ToolError, match="Unknown space"):
+            await mcp_server.remember("some memory", space="never-created-by-mcp")
 
-        assert result["stored"] is False
-        assert "Unknown space" in result["error"]
         assert not await _space_exists("never-created-by-mcp")

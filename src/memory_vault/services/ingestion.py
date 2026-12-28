@@ -29,6 +29,18 @@ from memory_vault.services.embedding import embed_batch
 
 logger = logging.getLogger(__name__)
 
+
+def _shown_in_log(job: IngestionJob, kind: str = "") -> str:
+    """How a job is named in the log.
+
+    A file on the command line by its path. An upload not at all: the end of
+    its temporary path comes from the name the caller gave the file.
+    """
+    if job.source_name is None:
+        return f"{kind}file: {job.file_path}"
+    return f"an {kind}upload"
+
+
 MAX_WORKERS = 5
 
 
@@ -140,7 +152,7 @@ class IngestionPipeline:
                 job.error = e
                 self._stats.failed += 1
                 self._stats.errors.append(f"{job.file_path}: {e}")
-                logger.exception("Worker %d failed on %s", worker_id, job.file_path)
+                logger.exception("Worker %d failed on %s", worker_id, _shown_in_log(job))
             finally:
                 self._stats.active -= 1
                 self._queue.task_done()
@@ -152,7 +164,7 @@ class IngestionPipeline:
         raw = Path(file_path).read_text(encoding="utf-8", errors="replace")
         if not raw.strip():
             job.only_white_space = True
-            logger.warning("Skipping empty file: %s", file_path)
+            logger.warning("Skipping %s", _shown_in_log(job, "empty "))
             return
 
         # Detection reads the real path — it needs the extension of the file
@@ -164,7 +176,7 @@ class IngestionPipeline:
 
         if not raw_chunks:
             job.nothing_to_store = True
-            logger.warning("No chunks produced from: %s", file_path)
+            logger.warning("No chunks produced from %s", _shown_in_log(job))
             return
 
         # Batch embed

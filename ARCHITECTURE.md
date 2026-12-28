@@ -260,7 +260,9 @@ A valid token has its own request counter and every other request counts against
 
 ### Error handling
 
-Global exception handler returns generic 500 with no traceback. `psycopg.OperationalError` returns generic 503. Wrong input gets a 422 in FastAPI's form (400 for an upload): a NUL character or half a character, a text of only white space, an unknown field in search, chat or text ingestion, an upload field sent twice, a model key that can't go into a header, or a page offset or id that cannot be used. Full traces go to structured JSON logs only, correlated by an `X-Request-ID` header that's emitted on every response.
+Global exception handler returns generic 500 with no traceback. `psycopg.OperationalError` returns generic 503. Wrong input gets a 422 in FastAPI's form (400 for an upload): a NUL character or half a character, a text of only white space, an unknown field in search, chat or text ingestion, an upload field sent twice, a model key that can't go into a header, or a page offset or id that cannot be used. A 422 gives `loc`, `msg` and `type`; its `input` is always `null`.
+
+At the default `LOG_LEVEL`, a fault is one line with the kind of error and its place, without the error's text (a failed database statement also logs its SQL template). Errors at start and while connecting, and the lines of the web server and the database driver, keep their words, with secrets hidden. `LOG_LEVEL=DEBUG` adds the traceback. Traces go to the logs only, never into an answer. Lines are correlated by an `X-Request-ID` header that's emitted on every response. The access log keeps method, path and status, without the query string.
 
 A multipart upload must reach its closing boundary. `RequestGuard` watches for it as the body passes, keeping only the last few bytes between pieces, and if the body ends without it the route never starts: the answer is 400 and nothing is stored.
 
@@ -275,14 +277,20 @@ Memory Vault's MCP server exposes Memory Vault to Claude Desktop and Claude Code
 | Tool | Signature |
 |---|---|
 | `recall` | `(query: str, spaces: list[str] = None, since: str = None, limit=10, max_tokens=2000, ef_search: int = None)` — hybrid search |
-| `remember` | `(text: str, space: str = "default", source="mcp", speaker="human")` — ingest a chunk |
+| `remember` | `(text: str, space: str = "default", source="mcp", speaker="assistant")` — ingest a chunk; `speaker` is `"human"` or `"assistant"` |
 | `forget` | `(chunk_id: str)` — soft-delete |
-| `purge_forgotten` | `(older_than_days=30)` — counts the forgotten memories a purge would delete and returns the CLI command; deletes nothing |
+| `purge_forgotten` | `(older_than_days=30)`, 0 to 3650 — counts the forgotten memories a purge would delete and returns the CLI command; deletes nothing |
 | `move_memory` | `(chunk_id, target_space)` — move a memory to another space |
 | `list_memories` | `(space: str = None, limit=50, offset=0, sort="recent", include_forgotten=False, preview_chars=200)` — list memories page by page with short previews; read-only |
 | `memory_status` | `()` — DB health, chunk count, spaces breakdown |
 
 Every tool except `memory_status` refuses an argument it does not declare. What a tool declares is read from the tool itself. `recall` and `list_memories` follow the space rule under REST API, and add `unknown_spaces` and `available_spaces` to an answer when a name is unknown.
+
+### Errors
+
+An error is a call that did not do what was asked. "Nothing found" and "it is already so" are normal answers. The rule holds for every tool, over stdio, Streamable HTTP and SSE, and for tools added later.
+
+An error has `isError: true` and a plain sentence. A tool raises `ToolError` for what it refuses. The server turns any other failure into a general sentence: the database is not available, or the call could not finish, with a reference to the line in the log. So a later tool needs no code of its own for this. `memory_status` answers `offline` for a database that is not available, which is not an error. Over HTTP, a stopped database is noticed earlier, by the token check, which answers 503. A resource that can't be read answers with a protocol error.
 
 ### Resources
 

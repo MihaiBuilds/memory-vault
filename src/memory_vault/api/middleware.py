@@ -23,7 +23,7 @@ import uuid
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
-from memory_vault.logging_config import request_id_var
+from memory_vault.logging_config import mark_logged, request_id_var
 
 logger = logging.getLogger(__name__)
 
@@ -87,8 +87,9 @@ class ServerErrorResponder:
 
         try:
             await self.app(scope, receive, watched_send)
-        except Exception:
+        except Exception as error:
             logger.exception("Unhandled error in request")
+            mark_logged(error)
             if started:
                 raise
             await server_error_response()(scope, receive, send)

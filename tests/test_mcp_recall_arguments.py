@@ -11,6 +11,7 @@ import json
 
 import pytest
 from mcp.client import Client
+from mcp.server.mcpserver.exceptions import ToolError
 
 from memory_vault import config
 from memory_vault.api import app as app_module
@@ -136,18 +137,14 @@ class TestQueryLength:
 
         monkeypatch.setattr(mcp_server, "hybrid_search", _must_not_search)
 
-        result = json.loads(await mcp_server.recall("a" * 8_001))
-
-        assert result.get("status") == "error"
-        assert result["results"] == []
-        assert "8,000" in result["message"]
+        with pytest.raises(ToolError, match="8,000"):
+            await mcp_server.recall("a" * 8_001)
 
     async def test_8001_characters_are_refused_over_the_protocol_too(self):
         result = await _call("recall", {"query": "a" * 8_001})
 
-        answer = json.loads(_text(result))
-        assert "8,000" in answer["message"]
-        assert answer["results"] == []
+        assert result.is_error is True
+        assert "8,000" in _text(result)
 
     async def test_8000_characters_are_searched(self, monkeypatch):
         seen = []

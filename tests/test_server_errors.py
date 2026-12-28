@@ -76,14 +76,14 @@ def _headers(sent: list) -> dict[str, str]:
 
 
 class _Ids(logging.Handler):
-    """Each record with a traceback, and the request id at the time it was made."""
+    """Each line about an unhandled error, and the request id at the time it was made."""
 
     def __init__(self) -> None:
         super().__init__(logging.ERROR)
         self.seen: list[tuple[str | None, str]] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        if record.exc_info:
+        if record.getMessage().startswith("Unhandled error"):
             self.seen.append((request_id_var.get(), record.getMessage()))
 
 

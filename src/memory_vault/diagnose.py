@@ -8,7 +8,7 @@ Two run modes:
   - On-host:      additionally shells out to `docker compose ps` and
     `docker compose logs db` so the bundle is complete.
 
-Privacy: the redaction sweep is the safety net, not the only line of defence.
+Privacy: the redaction sweep over every file is the safety net, not the only line of defence.
 The structured-logging discipline (chunk_id only, never chunk content) is the
 primary protection — see src/logging_config.py docstring.
 """
@@ -20,7 +20,6 @@ import os
 import platform
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import zipfile
@@ -28,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from memory_vault.logging_config import get_log_file
-from memory_vault.redaction import MV_TOKEN, SECRET_KEY
+from memory_vault.redaction import MV_TOKEN, redact_secrets
 
 APP_LOG_TAIL_LINES = 1000
 DB_LOG_TAIL_LINES = 500
@@ -45,29 +44,27 @@ _REDACT_ENV_KEYS = {
 # Substrings that flag a key as sensitive even if not in the explicit allowlist.
 _REDACT_KEY_SUBSTRINGS = ("password", "secret", "token", "api_key", "apikey")
 
-# Regex sweeps applied line-by-line over log content.
-_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9_\-\.]+", re.IGNORECASE)
-_MV_TOKEN_RE = MV_TOKEN
-_PASSWORD_KV_RE = re.compile(
-    r"(" + SECRET_KEY + r"[\"']?\s*[=:]\s*[\"']?)([^\"'\s,}]+)",
-    re.IGNORECASE,
-)
+_TRACEBACK = "Traceback (most recent call last)"
+
 # Postgres logs a failed CREATE ROLE or ALTER ROLE with the statement text:
 # `PASSWORD 'value'`, the value in single or double quotes, a quote inside it
-# written twice. A value cut off before its closing quote hides the rest of the
-# line.
+# written twice. Any other way of writing the value (`E'...'`, `U&'...'`,
+# `$$...$$`, escaped quotes) or a value cut off before its closing quote hides
+# the rest of the line.
 _SQL_PASSWORD_RE = re.compile(
-    r"""(\bPASSWORD\s+)('(?:[^']|'')*'|"(?:[^"]|"")*"|['"].*$)""",
-    re.IGNORECASE,
+    r"""(?ix)(PASSWORD\s+)(?:
+        '(?:[^']|'')*'
+      | "(?:[^"]|"")*"
+      | (?:E' | U&['"] | \$(?:[^\W\d]\w{0,63})?\$ | \\+["'] | ['"]).*$
+    )""",
 )
 
 
 def _redact_line(line: str) -> str:
-    line = _BEARER_RE.sub(r"\1***", line)
-    line = _MV_TOKEN_RE.sub("mv_***", line)
+    # The first two rules come first: they keep their own words (`mv_***`).
+    line = MV_TOKEN.sub("mv_***", line)
     line = _SQL_PASSWORD_RE.sub(r"\1***", line)
-    line = _PASSWORD_KV_RE.sub(r"\1***", line)
-    return line
+    return redact_secrets(line, marker="***")
 
 
 def _redact_log_text(text: str) -> str:
@@ -87,6 +84,25 @@ def _tail(path: Path, n: int) -> str:
         chunk = f.read().decode("utf-8", errors="replace")
     lines = chunk.splitlines()
     return "\n".join(lines[-n:])
+
+
+def _home_pattern() -> re.Pattern[str] | None:
+    """The home folder however it is written, or None when nothing is to be replaced."""
+    home = os.environ.get("USERPROFILE" if os.name == "nt" else "HOME", "").rstrip("/\\")
+    # Nothing left for `/`; a bare drive (`C:`) is not a home folder either.
+    if not home or home.endswith(":"):
+        return None
+    # Each folder name as it is and as the JSON log escapes it. Between them
+    # `/`, or backslashes, single or doubled.
+    parts = [
+        f"(?:{re.escape(part)}|{re.escape(json.dumps(part)[1:-1])})"
+        for part in re.split(r"[/\\]+", home)
+    ]
+    # Only whole folder names: with the home `/home/al`, `/home/alice` stays.
+    return re.compile(
+        r"(?:/|\\+)".join(parts) + r"(?![\w-]|\.\w)",
+        re.IGNORECASE if os.name == "nt" else 0,
+    )
 
 
 def _collect_env() -> dict[str, str]:
@@ -167,7 +183,6 @@ def collect_bundle() -> dict[str, str]:
         {
             "memory_vault_version": _read_version(),
             "generated_at_utc": now,
-            "hostname": socket.gethostname(),
             "in_container": _in_container(),
             "log_tail_lines": APP_LOG_TAIL_LINES,
             "db_log_tail_lines": DB_LOG_TAIL_LINES,
@@ -175,10 +190,10 @@ def collect_bundle() -> dict[str, str]:
         indent=2,
     )
 
-    # 1. App logs (redacted)
+    # 1. App logs
     log_file = get_log_file()
     if log_file is not None:
-        sections["app.jsonl"] = _redact_log_text(_tail(log_file, APP_LOG_TAIL_LINES))
+        sections["app.jsonl"] = _tail(log_file, APP_LOG_TAIL_LINES)
     else:
         sections["app.jsonl"] = (
             "(no app log file found — set LOG_FILE or ensure logs/app.jsonl exists)\n"
@@ -195,12 +210,11 @@ def collect_bundle() -> dict[str, str]:
             f"python: {sys.version.split()[0]}",
             f"executable: {sys.executable}",
             f"cwd: {Path.cwd()}",
-            f"hostname: {socket.gethostname()}",
             f"in_container: {_in_container()}",
         ]
     )
 
-    # 4. Env (filtered + redacted)
+    # 4. Env (filtered)
     env_lines = [f"{k}={v}" for k, v in sorted(_collect_env().items())]
     sections["env.txt"] = "\n".join(env_lines) if env_lines else "(no relevant env vars set)"
 
@@ -214,8 +228,7 @@ def collect_bundle() -> dict[str, str]:
             timeout=20.0,
         )
         docker_section.append(
-            f"\n$ docker compose logs --tail {DB_LOG_TAIL_LINES} db  (rc={rc2})\n"
-            + _redact_log_text(db_logs)
+            f"\n$ docker compose logs --tail {DB_LOG_TAIL_LINES} db  (rc={rc2})\n{db_logs}"
         )
     elif _in_container():
         docker_section.append(
@@ -226,6 +239,12 @@ def collect_bundle() -> dict[str, str]:
     else:
         docker_section.append("(skipped — `docker` not on PATH)")
     sections["docker.txt"] = "\n".join(docker_section)
+
+    # 6. One sweep over every file: secrets and addresses, then the home folder.
+    home = _home_pattern()
+    for name, text in sections.items():
+        text = _redact_log_text(text)
+        sections[name] = home.sub("~", text) if home else text
 
     return sections
 
@@ -251,3 +270,10 @@ def cli_diagnose(out_dir: Path | None = None) -> None:
     print(f"Diagnostic bundle written: {path}  ({size_kb:.1f} KB)")
     print("Contents are auto-redacted (bearer tokens, passwords, mv_ tokens).")
     print("Please review before posting it to a public GitHub issue.")
+    # Read from the log itself: the sweep may have hidden the line that says so.
+    log_file = get_log_file()
+    if log_file is not None and _TRACEBACK in _tail(log_file, APP_LOG_TAIL_LINES):
+        print(
+            "The log contains tracebacks, which can quote your memories. "
+            "Read it before you share the bundle."
+        )

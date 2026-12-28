@@ -234,6 +234,17 @@ Every tool except `memory_status` refuses an argument it does not declare, and
 lists the ones it accepts. For how `recall` and `list_memories` read a space
 name, see [Choosing spaces](#choosing-spaces).
 
+A call that did not do what was asked is a tool error (`isError: true`) with a
+plain sentence: a refused value, an id or a target space that is not found, a
+database that is not available, or a fault in the server, which gives a
+reference to the line in the server's log. "Nothing found" and "already exists"
+are normal answers, and so is `memory_status` saying `offline`. Over HTTP, a
+request made while the database is down gets a 503 instead.
+
+`remember` takes `human` or `assistant` as `speaker`, and stores `assistant` when
+it is left out: pass `human` for the user's own words. `purge_forgotten` takes an
+`older_than_days` from 0 to 3650.
+
 ### Resources
 
 | Resource | Description |
@@ -242,6 +253,8 @@ name, see [Choosing spaces](#choosing-spaces).
 | `memory://stats` | Current system statistics |
 
 Over HTTP, only the tools are available. The two resources are served over stdio; `memory_status` gives the counts on both.
+
+A resource read reports an error when the database is not available.
 
 ### Setup — Claude Code
 
@@ -589,8 +602,9 @@ and `visualize`, `list_memories` and `memory-vault search --space`:
 | A name with a NUL character or half a character | Refused |
 | A name that no space has | No error. The known spaces are read; with none known there are no results |
 
-A refused request gets a 422 from the REST API, `"status": "error"` from the MCP
-tools, and one line with exit code 1 from the command line.
+A refused request gets a 422 from the REST API, a tool error (`isError: true`)
+from the MCP tools, and one line with exit code 1 from the command line. A 422
+gives `loc`, `msg` and `type`; its `input` is always `null`.
 
 An unknown name is named in the answer. REST answers list it in
 `unknown_spaces` (in `/api/chat/stream`, in the `sources` event). The MCP tools
@@ -743,8 +757,8 @@ With `API_AUTH_ENABLED=false` the dashboard opens without asking for a token.
 - **Dashboard shows but API calls fail with CORS:** you're hitting the API on a different origin than the dashboard. The baked-in build avoids this — use `http://localhost:8000`, not the dev server, unless you know what you're doing.
 - **Running the dev server:** `cd web && npm install && npm run dev` serves the UI at `http://localhost:5173` with API calls proxied to `:8000`. For development only.
 - **Windows-specific issues:** see [docs/windows.md](docs/windows.md).
-- **Reporting a bug:** run `docker compose exec app memory-vault diagnose` (or `memory-vault diagnose` on the host for a fuller bundle including `docker compose ps` + db logs). The command writes a `memory-vault-diagnostic-YYYY-MM-DD-HHMMSS.zip` containing app logs, status, OS info, and redacted env vars. Bearer tokens, passwords, and `mv_` tokens are auto-scrubbed — but please review the bundle before attaching it to a public GitHub issue.
-- **Quoting a request ID:** every API response carries an `X-Request-ID` header (UUID hex). Include it in bug reports — it lets the maintainer grep the same request across the structured JSON logs.
+- **Reporting a bug:** run `docker compose exec app memory-vault diagnose` (or `memory-vault diagnose` on the host for a fuller bundle including `docker compose ps` + db logs). The command writes a `memory-vault-diagnostic-YYYY-MM-DD-HHMMSS.zip` containing app logs, status, OS info, and redacted env vars. Bearer tokens, passwords, authorization headers, `mv_` tokens, some common kinds of key and addresses are auto-scrubbed, the computer's name is not added, and the home folder is written as `~` — but please review the bundle before attaching it to a public GitHub issue. Make the bundle at the default level. A log written with DEBUG, or before this version, can hold parts of your memories and keys: don't attach it.
+- **Quoting a request ID:** every API response carries an `X-Request-ID` header (UUID hex). Include it in bug reports — it finds the line that a fault in that request left in the structured JSON logs. At the default `LOG_LEVEL`, that line has the kind of error and its place. For the traceback, set `LOG_LEVEL=DEBUG` (with Docker Compose, change it in `docker-compose.yml`) and cause the fault again.
 
 ---
 

@@ -4,6 +4,7 @@ import json
 
 import pytest
 import pytest_asyncio
+from mcp.server.mcpserver.exceptions import ToolError
 
 from memory_vault.mcp import server as mcp_server
 from memory_vault.models.db import execute_query, fetch_all, fetch_one
@@ -179,28 +180,25 @@ class TestMoveOverMcp:
         assert await _space_of(chunk_id) == DST
 
     async def test_move_memory_tool_reports_an_unknown_chunk(self):
-        result = json.loads(
+        with pytest.raises(ToolError, match="not found"):
             await mcp_server.move_memory("00000000-0000-0000-0000-000000000000", DST)
-        )
-        assert result["success"] is False
-        assert "not found" in result["error"].lower()
 
     async def test_move_memory_tool_lists_spaces_for_an_unknown_target(self):
         """The unknown-space error names the real spaces, as `remember` does."""
         chunk_id = await ingest_text("stays put", space=SRC)
 
-        result = json.loads(await mcp_server.move_memory(chunk_id, "no-such-target"))
+        with pytest.raises(ToolError, match="Unknown space") as caught:
+            await mcp_server.move_memory(chunk_id, "no-such-target")
 
-        assert result["success"] is False
-        assert "Unknown space" in result["error"]
-        assert SRC in result["error"]
+        assert SRC in str(caught.value)
         assert await _space_of(chunk_id) == SRC
 
     async def test_move_memory_tool_does_not_create_the_target_space(self):
         """Moving never creates a space, matching `remember`'s refusal."""
         chunk_id = await ingest_text("no space creation", space=SRC)
 
-        json.loads(await mcp_server.move_memory(chunk_id, "conjured-by-move"))
+        with pytest.raises(ToolError, match="Unknown space"):
+            await mcp_server.move_memory(chunk_id, "conjured-by-move")
 
         row = await fetch_one("SELECT 1 FROM memory_spaces WHERE name = %s", ("conjured-by-move",))
         assert row is None

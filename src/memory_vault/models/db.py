@@ -17,6 +17,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool, PoolClosed, PoolTimeout
 
 from memory_vault.config import settings
+from memory_vault.logging_config import error_words
 from memory_vault.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,22 @@ class DatabaseUnavailable(psycopg.OperationalError):
         self.migration_login = migration_login
         self.user = settings.db_migration_user if migration_login else settings.db_user
         self.server_words = redact_secrets(server_words)
+
+
+# The codes a server gives when it ends a connection or takes none.
+_ENDED_BY_SERVER = ("57P01", "57P02", "57P03", "57P05")
+
+
+def database_unreachable(error: BaseException) -> bool:
+    """Whether `error` says that the connection to the database is gone.
+
+    An error without a code comes from the client side: no connection was made,
+    or it broke. Class 08 is the server's own class for connection errors.
+    """
+    if not isinstance(error, psycopg.OperationalError):
+        return False
+    code = error.sqlstate
+    return code is None or code.startswith("08") or code in _ENDED_BY_SERVER
 
 
 def _recording_connection_class(errors: list[Exception]) -> type[psycopg.AsyncConnection]:
@@ -227,8 +244,12 @@ async def init_pool(
         # then clear the module cache so the next init_pool() call retries cleanly.
         try:
             await pool.close()
-        except Exception:
-            logger.exception("failed to close pool after init failure")
+        except Exception as close_error:
+            logger.error(
+                "failed to close pool after init failure: %s",
+                error_words(close_error),
+                exc_info=close_error if logger.isEnabledFor(logging.DEBUG) else None,
+            )
         _pool = None
         if not isinstance(exc, PoolTimeout):
             raise
@@ -432,18 +453,25 @@ async def health_check() -> dict[str, Any]:
         in_use = getattr(pool, "in_use", 0)
         if in_use < pool.max_size:
             logger.error(
-                "Health check failed: %s (%d of %d connections in use)", e, in_use, pool.max_size
+                "Health check failed: %s (%d of %d connections in use)",
+                error_words(e),
+                in_use,
+                pool.max_size,
             )
             return {"status": "unhealthy", "error": str(e)}
         try:
             await _probe_database(pool)
         except Exception as probe_error:
-            logger.error("Health check failed: %s; direct connection: %s", e, probe_error)
+            logger.error(
+                "Health check failed: %s; direct connection: %s",
+                error_words(e),
+                error_words(probe_error),
+            )
             return {"status": "unhealthy", "error": str(probe_error) or str(e)}
         logger.info("Health check: no free pool connection, but the database answers (busy)")
         return {"status": "healthy", "busy": True, "pool_size": pool.get_stats()["pool_size"]}
     except Exception as e:
-        logger.error("Health check failed: %s", e)
+        logger.error("Health check failed: %s", error_words(e))
         return {"status": "unhealthy", "error": str(e)}
 
 

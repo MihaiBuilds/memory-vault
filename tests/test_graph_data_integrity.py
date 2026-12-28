@@ -24,6 +24,7 @@ import json
 import logging
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from memory_vault.extraction.graph_writer import _write_once, write_graph_for_chunk
 from memory_vault.extraction.spacy_extractor import (
@@ -192,10 +193,10 @@ class TestMoveOntoTheSameText:
     async def test_mcp_gives_a_clear_message_without_database_text(self):
         in_b, _ = await self._two_copies("Grace Hopper met Alan Turing in Paris.")
 
-        result = json.loads(await mcp_server.move_memory(in_b, "dup-a"))
+        with pytest.raises(ToolError) as refused:
+            await mcp_server.move_memory(in_b, "dup-a")
 
-        assert result["success"] is False
-        assert result["error"] == "This text already exists in space dup-a"
+        assert str(refused.value) == "This text already exists in space dup-a"
         assert await _space_of(in_b) == "dup-b"
 
     async def test_a_file_part_moved_onto_a_space_with_the_same_file_is_refused(
