@@ -21,6 +21,8 @@ In the order they run:
 4. The body has a limit per route. It is judged by `Content-Length` before the
    first byte is read and, when there is none or it is wrong, by the bytes that
    arrive.
+5. A multipart upload must reach its closing boundary. One that ends before it
+   is answered 400, and the route never starts, so nothing of it is stored.
 
 The routes keep their own token check. This layer is the first line, not the
 only one.
@@ -37,6 +39,7 @@ from collections import OrderedDict, deque
 from urllib.parse import urlsplit
 
 import psycopg
+from python_multipart.multipart import parse_options_header
 
 from memory_vault.api.deps import (
     TokenLookup,
@@ -59,6 +62,11 @@ BATCH_BODY_LIMIT = 100 * MIB + MIB
 
 _FILE_PATH = "/api/ingest/file"
 _BATCH_PATH = "/api/ingest/files"
+_UPLOAD_PATHS = frozenset({_FILE_PATH, _BATCH_PATH})
+
+# The longest boundary the multipart parser takes.
+_MAX_BOUNDARY_BYTES = 256
+_INCOMPLETE = "The upload ended before it was complete. Nothing was stored. Send it again."
 
 # Paths that are never counted against a limit: the container's own health
 # check and the generated documentation. A GET or HEAD for the dashboard page
@@ -214,6 +222,17 @@ def _may_carry_a_body(scope) -> bool:
     if length is not None and length.strip() != "0":
         return True
     return _first_header(scope, b"transfer-encoding") is not None
+
+
+def _upload_boundary(scope, path: str) -> bytes | None:
+    """The boundary of a multipart upload, or None for any other request."""
+    if path not in _UPLOAD_PATHS or scope.get("method") != "POST":
+        return None
+    # The same function the framework reads this header with.
+    content_type, options = parse_options_header(_first_header(scope, b"content-type"))
+    if content_type != b"multipart/form-data":
+        return None
+    return options.get(b"boundary")
 
 
 # ---------------------------------------------------------------------------
@@ -406,13 +425,41 @@ _TOKEN_REFUSALS = {
 _MISSING = "Missing or invalid Authorization header"
 
 
-class _Body:
-    """How much of one request's body has been read, and whether it went over."""
+class _ClosingBoundary:
+    """Watches the pieces of a multipart body for the boundary that ends it.
 
-    def __init__(self, limit: int) -> None:
+    The parser does not report a missing end, so a body that stops early would
+    otherwise be taken for the whole request. The end is read as the parser
+    reads it: `--<boundary>--` at the very start of the body or directly after
+    CR LF. Only the last few bytes are kept from one piece to the next.
+    """
+
+    def __init__(self, boundary: bytes) -> None:
+        self._end = b"\r\n--" + boundary + b"--"
+        # As if a line had just ended, so that an end at the very start counts.
+        self._tail = b"\r\n"
+        self.seen = False
+
+    def feed(self, piece: bytes) -> None:
+        if self.seen:
+            return
+        keep = len(self._end) - 1
+        # The join with the piece before, then the piece itself, without a copy of it.
+        if self._end in self._tail + piece[:keep] or self._end in piece:
+            self.seen = True
+        else:
+            self._tail = (self._tail + piece[-keep:])[-keep:]
+
+
+class _Body:
+    """How much of one request's body has been read, and whether it is refused."""
+
+    def __init__(self, limit: int, closing: _ClosingBoundary | None) -> None:
         self.limit = limit
+        self.closing = closing
         self.seen = 0
-        self.exceeded = False
+        # The status and text to answer with, once the body is refused.
+        self.refusal: tuple[int, str] | None = None
         # The application began its own answer, or this layer replaced it.
         self.app_started = False
         self.replaced = False
@@ -505,28 +552,40 @@ class RequestGuard:
                 await _respond(send, 413, too_large)
                 return
 
-        body = _Body(limit)
+        boundary = _upload_boundary(scope, path)
+        if boundary is not None and len(boundary) > _MAX_BOUNDARY_BYTES:
+            await _respond(send, 400, "Invalid multipart data.")
+            return
+
+        body = _Body(limit, None if boundary is None else _ClosingBoundary(boundary))
 
         async def counted_receive():
-            if body.exceeded:
+            if body.refusal:
                 return {"type": "http.disconnect"}
             message = await receive()
             if message["type"] == "http.request":
-                body.seen += len(message.get("body", b""))
+                piece = message.get("body", b"")
+                body.seen += len(piece)
                 if body.seen > body.limit:
-                    body.exceeded = True
+                    body.refusal = (413, too_large)
+                elif body.closing is not None:
+                    body.closing.feed(piece)
+                    if not body.closing.seen and not message.get("more_body", False):
+                        # The last piece is held back: the route must not start.
+                        body.refusal = (400, _INCOMPLETE)
+                if body.refusal:
                     return {"type": "http.disconnect"}
             return message
 
         async def counted_send(message) -> None:
             if body.replaced:
                 return
-            if body.exceeded and not body.app_started:
+            if body.refusal and not body.app_started:
                 # The application is failing because its body stopped short.
-                # Whatever it says, the answer is that the body was too large.
+                # Whatever it says, the answer is why the body was refused.
                 if message["type"] == "http.response.start":
                     body.replaced = True
-                    await _respond(send, 413, too_large)
+                    await _respond(send, *body.refusal)
                 return
             if message["type"] == "http.response.start":
                 body.app_started = True
@@ -535,11 +594,11 @@ class RequestGuard:
         try:
             await self.app(scope, counted_receive, counted_send)
         except Exception as exc:
-            if not body.exceeded:
+            if not body.refusal:
                 raise
             logger.warning(
-                "The application raised %s after the request body went over its limit",
+                "The application raised %s after the request body was refused",
                 type(exc).__name__,
             )
-        if body.exceeded and not body.app_started and not body.replaced:
-            await _respond(send, 413, too_large)
+        if body.refusal and not body.app_started and not body.replaced:
+            await _respond(send, *body.refusal)
