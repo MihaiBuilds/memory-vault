@@ -262,6 +262,8 @@ A valid token has its own request counter and every other request counts against
 
 Global exception handler returns generic 500 with no traceback. `psycopg.OperationalError` returns generic 503. Wrong input gets a 422 in FastAPI's form (400 for an upload): a NUL character or half a character, a text of only white space, an unknown field in search, chat or text ingestion, an upload field sent twice, a model key that can't go into a header, or a page offset or id that cannot be used. Full traces go to structured JSON logs only, correlated by an `X-Request-ID` header that's emitted on every response.
 
+A multipart upload must reach its closing boundary. `RequestGuard` watches for it as the body passes, keeping only the last few bytes between pieces, and if the body ends without it the route never starts: the answer is 400 and nothing is stored.
+
 ---
 
 ## MCP Server
