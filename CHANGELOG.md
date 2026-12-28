@@ -92,6 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A connection attempt that takes longer than 5 seconds per address is ended
   and tried again. For a slow server, set `PGCONNECT_TIMEOUT`.
 - The Docker health check follows `API_PORT`.
+- A batch upload that is cancelled while a file is being read no longer leaves
+  that file's temporary copy behind.
 
 ## [1.8.2] — 2026-12-24
 

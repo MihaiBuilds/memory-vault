@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import tempfile
 from pathlib import Path
@@ -346,6 +347,14 @@ async def _spool_upload(
             Path(tmp_path).unlink(missing_ok=True)
         logger.exception("Failed to spool upload %s", filename)
         return None, 0, "Could not read the uploaded file."
+    except BaseException:
+        # BaseException because CancelledError is not an Exception. The caller
+        # never gets this path, so nothing else would remove the file. A failed
+        # delete must not replace what is being raised.
+        if tmp_path:
+            with contextlib.suppress(OSError):
+                Path(tmp_path).unlink(missing_ok=True)
+        raise
 
     if written == 0:
         Path(tmp_path).unlink(missing_ok=True)

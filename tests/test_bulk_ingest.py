@@ -27,14 +27,19 @@ cap, and ten thousand tiny ones pass a byte cap.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import tempfile
+from pathlib import Path
 
 import pytest
+from starlette.datastructures import UploadFile
 
 from memory_vault.api.routers.ingest import (
     MAX_BATCH_BYTES,
     MAX_BATCH_FILES,
     MAX_UPLOAD_BYTES,
+    _spool_upload,
 )
 
 
@@ -382,3 +387,98 @@ class TestTheSingleFileEndpointIsUnchanged:
             headers=auth_headers,
         )
         assert r.status_code == 400, r.text
+
+
+class _InterruptedUpload:
+    """An upload that gives some text, then does `second_read`."""
+
+    filename = "notes.md"
+
+    def __init__(self, second_read):
+        self._second_read = second_read
+        self._reads = 0
+
+    async def read(self, size: int) -> bytes:
+        self._reads += 1
+        if self._reads == 1:
+            return b"some text"
+        return await self._second_read()
+
+
+def _raising(error: Exception) -> _InterruptedUpload:
+    async def second_read():
+        raise error
+
+    return _InterruptedUpload(second_read)
+
+
+async def _spool_until_waiting() -> asyncio.Task:
+    """Start a spool and return once it is waiting in the middle of the file."""
+    started = asyncio.Event()
+
+    async def wait_forever():
+        started.set()
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(_spool_upload(_InterruptedUpload(wait_forever), MAX_BATCH_BYTES))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    return task
+
+
+class TestAnInterruptedUploadLeavesNoTempFile:
+    @pytest.fixture(autouse=True)
+    def _own_temp_folder(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    async def test_a_cancelled_read(self, tmp_path):
+        task = await _spool_until_waiting()
+        assert len(list(tmp_path.iterdir())) == 1
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert list(tmp_path.iterdir()) == []
+
+    async def test_an_unexpected_error(self, tmp_path):
+        with pytest.raises(RuntimeError, match="boom"):
+            await _spool_upload(_raising(RuntimeError("boom")), MAX_BATCH_BYTES)
+
+        assert list(tmp_path.iterdir()) == []
+
+    async def test_a_read_error_still_gives_the_reason(self, tmp_path):
+        result = await _spool_upload(_raising(OSError("disk")), MAX_BATCH_BYTES)
+
+        assert result == (None, 0, "Could not read the uploaded file.")
+        assert list(tmp_path.iterdir()) == []
+
+    async def test_a_failed_delete_does_not_hide_the_cancellation(self, monkeypatch):
+        task = await _spool_until_waiting()
+
+        def refuse(self, missing_ok=False):
+            raise PermissionError("in use")
+
+        monkeypatch.setattr(Path, "unlink", refuse)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    async def test_earlier_files_in_the_batch_go_too(
+        self, client, auth_headers, monkeypatch, tmp_path
+    ):
+        original = UploadFile.read
+        files_at_failure = []
+
+        async def read(self, size=-1):
+            if self.filename == "two.md":
+                files_at_failure.append(len(list(tmp_path.iterdir())))
+                raise RuntimeError("boom")
+            return await original(self, size)
+
+        monkeypatch.setattr(UploadFile, "read", read)
+
+        with contextlib.suppress(RuntimeError):
+            await _post(client, auth_headers, [_file("one.md"), _file("two.md")], space="bt1")
+
+        assert files_at_failure == [2], "one.md and two.md should both have had a temp file"
+        assert list(tmp_path.iterdir()) == []
