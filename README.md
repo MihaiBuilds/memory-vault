@@ -607,6 +607,11 @@ or as a file, and the single upload a second `file`. The chat routes refuse a
 model key with white space, control or non-ASCII characters. The MCP tools never
 read the text `"null"` as every space.
 
+An upload is complete only when the closing boundary of its multipart body has
+arrived. If it ends before that, both upload routes answer 400 and nothing of it
+is stored: send it again. `curl` and other HTTP libraries write the boundary
+themselves. A boundary longer than 256 bytes is refused too.
+
 ### Example — search
 
 ```bash
