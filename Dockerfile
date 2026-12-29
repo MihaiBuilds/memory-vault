@@ -1,5 +1,4 @@
 # Memory Vault — Docker image
-# sentence-transformers pulls PyTorch, so we use CPU-only to keep image smaller
 
 # ---------------------------------------------------------------------------
 # Stage 1 — build the React dashboard
@@ -23,9 +22,6 @@ FROM python:3.13-slim
 
 WORKDIR /app
 
-# Install CPU-only PyTorch first (avoids pulling the 2GB CUDA version)
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
-
 # Copy project files (migrations travel inside src/memory_vault/)
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
@@ -44,8 +40,7 @@ RUN python -m spacy download en_core_web_sm
 # The container runs as a non-root user, so put the model caches somewhere
 # that user owns. HF_HOME defaults to /root/.cache, which is unreadable to
 # anyone else and unwritable under a read-only root filesystem.
-ENV HF_HOME=/opt/model-cache/huggingface \
-    SENTENCE_TRANSFORMERS_HOME=/opt/model-cache/sentence-transformers
+ENV HF_HOME=/opt/model-cache/huggingface
 
 # Non-root. Everything the process writes at runtime is either a mounted
 # volume (/var/log/memory-vault), a tmpfs (/tmp, for streamed uploads), or
@@ -84,8 +79,8 @@ RUN set -e; \
 # Download the embedding model at BUILD time. Without this the first request
 # after every container start reaches out to huggingface.co and writes into
 # the cache — which fails outright when the root filesystem is read-only, and
-# makes a cold start depend on the network. ~92MB on a ~2.3GB image.
-RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+# makes a cold start depend on the network. ~92MB on a ~660MB image.
+RUN python -c "from memory_vault.services.embedding import _get_model; _get_model()"
 
 EXPOSE 8000
 

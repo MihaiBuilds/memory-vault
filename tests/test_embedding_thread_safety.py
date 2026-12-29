@@ -10,10 +10,9 @@ from memory_vault.services import embedding
 def test_parallel_encode_calls_do_not_crash():
     """Many threads embedding at once complete without killing the process.
 
-    Regression guard for #148. The model is a single shared object and its
-    forward pass is not safe to run from several threads simultaneously — the
-    failure mode is a segfault, not an exception, so an unguarded version takes
-    the interpreter down instead of failing this assertion. Embedding runs in a
+    Regression guard for #148, where the torch model segfaulted when its forward
+    pass ran from several threads simultaneously, which takes the interpreter
+    down instead of failing this assertion. Embedding runs in a
     worker thread on the async paths, which is how ordinary concurrent requests
     reach it in parallel.
     """
@@ -91,20 +90,20 @@ def test_concurrent_first_use_loads_one_model(monkeypatch):
 
     The lazy load used to check and assign without a lock, so several threads
     arriving before the first load finished would each build their own
-    SentenceTransformer. That wastes the load time and memory of every extra
+    model. That wastes the load time and memory of every extra
     copy, and leaves whichever instance loses the assignment to be collected
     while callers may still be using it.
     """
     monkeypatch.setattr(embedding, "_model", None)
 
     constructed: list[str] = []
-    real_ctor = embedding.SentenceTransformer
+    real_ctor = embedding._OnnxModel
 
     def counting_ctor(*args, **kwargs):
         constructed.append(args[0] if args else "")
         return real_ctor(*args, **kwargs)
 
-    monkeypatch.setattr(embedding, "SentenceTransformer", counting_ctor)
+    monkeypatch.setattr(embedding, "_OnnxModel", counting_ctor)
 
     threads = 6
     start = threading.Barrier(threads)
