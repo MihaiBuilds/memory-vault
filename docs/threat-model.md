@@ -213,9 +213,9 @@ up`), and it does nothing until you add a schedule.
   helpers follow the same rule: the SQL and the exception class at the default
   level, the traceback only at DEBUG. The API and MCP paths log the kind of
   error and its place at the default level, without the error's text; errors at
-  start and while connecting, and the lines of the web server and the database
-  driver, keep their words, with secrets hidden. A log written with DEBUG can
-  hold stored text and secrets.
+  start, while connecting and while loading the embedding model, and the lines of
+  the web server and the database driver, keep their words, with secrets hidden.
+  A log written with DEBUG can hold stored text and secrets.
 - **One scheduler.** It holds a database lock, so a second one exits. If it
   loses the lock connection it exits with an error rather than carry on.
 - **The Docker service** publishes no port, runs no migrations, carries no

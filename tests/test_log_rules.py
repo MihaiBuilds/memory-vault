@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import io
+import json
 import logging
 import logging.config
 import os
@@ -555,3 +556,76 @@ async def test_a_failed_token_lookup(lines, monkeypatch, level):
         assert "Traceback (most recent call last)" in line
     else:
         assert line == "Token lookup could not reach the database: OperationalError"
+
+
+# ---------------------------------------------------------------------------
+# An embedding model that cannot be loaded
+# ---------------------------------------------------------------------------
+
+_LOAD_A_MODEL = """
+from memory_vault.logging_config import configure_logging
+from memory_vault.services.embedding import embed
+
+configure_logging()
+try:
+    embed("hello")
+except Exception as e:
+    print(f"{type(e).__name__}: {e}")
+"""
+
+
+def _load_a_model(tmp_path, **env) -> tuple[str, list[dict]]:
+    """What the caller gets and what is logged, in a process of its own."""
+    log_file = tmp_path / "app.jsonl"
+    done = subprocess.run(
+        [sys.executable, "-c", _LOAD_A_MODEL],
+        env={**os.environ, "LOG_LEVEL": "INFO", "LOG_FILE": str(log_file), **env},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=True,
+    )
+    logged = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert "Traceback" not in done.stderr
+    return done.stdout.strip(), [line for line in logged if line["level"] != "info"]
+
+
+def test_an_unsupported_model_is_named_in_the_log(tmp_path):
+    model = tmp_path / "made-up-model"
+    model.mkdir()
+    (model / "modules.json").write_text(
+        json.dumps([{"type": "sentence_transformers.models.Dense", "path": "1_Dense"}]),
+        encoding="utf-8",
+    )
+
+    raised, lines = _load_a_model(tmp_path, EMBEDDING_MODEL=str(model))
+
+    words = (
+        f"EMBEDDING_MODEL {str(model)!r} is not supported: "
+        "it uses modules this service does not run: ['Dense']."
+    )
+    assert raised == f"UnsupportedEmbeddingModelError: {words}"
+    [line] = lines
+    assert line["level"] == "error"
+    assert line["event"] == (
+        f"Failed to load embedding model {model}: UnsupportedEmbeddingModelError: {words}"
+    )
+
+
+def test_a_failed_download_is_named_in_the_log(tmp_path):
+    # Offline with an empty cache: the real download code fails without a request.
+    raised, lines = _load_a_model(
+        tmp_path,
+        EMBEDDING_MODEL="made-up-org/made-up-model",
+        HF_HOME=str(tmp_path / "hf"),
+        HF_HUB_OFFLINE="1",
+    )
+
+    words = "Could not download EMBEDDING_MODEL 'made-up-org/made-up-model' (made-up-org/made-up-model): "
+    assert raised.startswith(f"RuntimeError: {words}")
+    [line] = lines
+    assert line["level"] == "error"
+    assert line["event"] == (
+        "Failed to load embedding model made-up-org/made-up-model: " + " ".join(raised.split())
+    )
