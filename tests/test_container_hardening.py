@@ -18,6 +18,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 DOCKERFILES = ["Dockerfile", "Dockerfile.mcp"]
+MODEL_DOWNLOAD = "services.embedding import _get_model; _get_model()"
 
 
 def _lines(name: str) -> list[str]:
@@ -57,7 +58,7 @@ def test_model_is_downloaded_after_the_user_switch(dockerfile):
     """
     lines = [ln.strip() for ln in _lines(dockerfile)]
     user_at = max(i for i, ln in enumerate(lines) if ln.startswith("USER "))
-    model_at = max(i for i, ln in enumerate(lines) if "SentenceTransformer(" in ln)
+    model_at = max(i for i, ln in enumerate(lines) if MODEL_DOWNLOAD in ln)
     assert model_at > user_at, (
         f"{dockerfile} downloads the model before USER, duplicating the cache layer"
     )
@@ -89,7 +90,7 @@ def test_embedding_model_is_baked_in_at_build_time(dockerfile):
     network fetch in the path of the user's first query.
     """
     build_steps = [ln for ln in _lines(dockerfile) if ln.strip().startswith("RUN ")]
-    assert any("SentenceTransformer(" in ln for ln in build_steps), (
+    assert any(MODEL_DOWNLOAD in ln for ln in build_steps), (
         f"{dockerfile} must download the embedding model in a RUN step at build time"
     )
 
