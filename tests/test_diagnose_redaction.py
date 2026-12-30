@@ -15,6 +15,7 @@ import socket
 import tempfile
 import time
 import zipfile
+from datetime import datetime
 
 import pytest
 
@@ -356,6 +357,16 @@ class TestHomeFolder:
         files = _bundle(tmp_path, monkeypatch, log=json.dumps({"path": "/home/zzqü/a"}))
         assert "zzq" not in files["app.jsonl"]
 
+    def test_a_very_long_run_of_backslashes_stays_fast(self, monkeypatch):
+        monkeypatch.setenv("HOME", "/home/zzqal")
+        monkeypatch.delenv("USERPROFILE", raising=False)
+        pattern = diagnose._home_pattern()
+        start = time.perf_counter()
+        pattern.sub("~", "\\" * 100_000)
+        assert time.perf_counter() - start < 10.0
+        doubled = "\\\\home\\\\zzqal\\\\y"
+        assert pattern.sub("~", doubled) == "~\\\\y"
+
     @pytest.mark.parametrize("home", ["/", "", None])
     def test_nothing_is_replaced_without_a_home(self, tmp_path, monkeypatch, home):
         if home is None:
@@ -451,6 +462,31 @@ class TestWhereTheZipGoes:
         assert printed.out == ""
         assert len(printed.err.splitlines()) == 1
         return printed.err
+
+    @pytest.mark.parametrize("taken_by", ["file", "symlink"])
+    def test_a_file_with_the_zips_name_is_left_as_it_is(
+        self, folders, monkeypatch, capsys, taken_by
+    ):
+        here, _ = folders
+
+        class SameSecond(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2000, 1, 2, 3, 4, 5)
+
+        monkeypatch.setattr(diagnose, "datetime", SameSecond)
+        taken = here / "memory-vault-diagnostic-2000-01-02-030405.zip"
+        holds_the_text = taken if taken_by == "file" else here / "other-file"
+        holds_the_text.write_text("keep me")
+        if taken_by == "symlink":
+            taken.symlink_to(holds_the_text)
+
+        err = self._fails_with(capsys, here)
+
+        assert str(here) in err
+        assert taken.is_symlink() == (taken_by == "symlink")
+        assert holds_the_text.read_text() == "keep me"
+        assert sorted(here.iterdir()) == sorted({taken, holds_the_text})
 
     def test_a_writable_current_folder_gets_the_zip(self, folders, capsys):
         here, logs = folders

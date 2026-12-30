@@ -99,6 +99,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   invalid id. They give a reference to the line in the server's log.
 - `memory-vault diagnose` hides more forms of passwords and authorization
   headers, no longer adds the computer's name, and writes the home folder as `~`.
+- `memory-vault diagnose` no longer overwrites a file that already has the zip's
+  name; it stops with an error.
 - A pre-release tag no longer moves the `latest` image tag.
 
 - **spaCy loads on first use instead of at import.** The extractor called

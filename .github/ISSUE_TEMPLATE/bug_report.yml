@@ -63,7 +63,7 @@ body:
         memory-vault diagnose
         ```
 
-        The bundle includes recent logs, `memory-vault status`, platform info, and Docker state. Bearer tokens, API keys, and DB passwords are auto-redacted — but **review the zip before posting**. Redaction is a safety net, not a guarantee.
+        The bundle includes recent logs, `memory-vault status`, platform info, and Docker state. Bearer tokens, API keys, and DB passwords are auto-redacted — but **review the zip before posting**. Redaction is a safety net, not a guarantee. Make it at the default `LOG_LEVEL`: a log written with DEBUG can hold parts of your memories and keys.
 
         If you can't run `diagnose` (e.g. the app won't start), paste relevant log lines here instead.
       placeholder: Drag-and-drop the diagnostic zip here, or paste log lines if the bundler can't run.

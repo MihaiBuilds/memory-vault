@@ -95,14 +95,14 @@ def _home_pattern() -> re.Pattern[str] | None:
     if not home or home.endswith(":"):
         return None
     # Each folder name as it is and as the JSON log escapes it. Between them
-    # `/`, or backslashes, single or doubled.
+    # `/`, or backslashes, single or doubled. The run is bounded to stay fast.
     parts = [
         f"(?:{re.escape(part)}|{re.escape(json.dumps(part)[1:-1])})"
         for part in re.split(r"[/\\]+", home)
     ]
     # Only whole folder names: with the home `/home/al`, `/home/alice` stays.
     return re.compile(
-        r"(?:/|\\+)".join(parts) + r"(?![\w-]|\.\w)",
+        r"(?:/|\\{1,16})".join(parts) + r"(?![\w-]|\.\w)",
         re.IGNORECASE if os.name == "nt" else 0,
     )
 
@@ -312,7 +312,7 @@ def write_bundle(out_dir: Path | None = None) -> Path:
 
     sections = collect_bundle()
     try:
-        zf = zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED)
+        zf = zipfile.ZipFile(zip_path, "x", zipfile.ZIP_DEFLATED)
         try:
             with zf:
                 for name, text in sections.items():

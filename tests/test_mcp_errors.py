@@ -151,14 +151,14 @@ async def test_a_refusal_over_http(monkeypatch, auth_headers, tool, arguments, s
 
 async def test_an_unknown_space_and_a_text_already_there(caplog):
     chunk = await _stored()
-    await execute_query("INSERT INTO memory_spaces (name) VALUES ('mv322-a')")
+    await execute_query("INSERT INTO memory_spaces (name) VALUES ('errors-a')")
     try:
-        await _stored(space="mv322-a")
+        await _stored(space="errors-a")
         before = await _state()
 
         unknown = await _call("remember", {"text": "Ada", "space": MARKER})
         nowhere = await _call("move_memory", {"chunk_id": chunk, "target_space": MARKER})
-        twice = await _call("move_memory", {"chunk_id": chunk, "target_space": "mv322-a"})
+        twice = await _call("move_memory", {"chunk_id": chunk, "target_space": "errors-a"})
 
         for result, tool in ((unknown, "remember"), (nowhere, "move_memory")):
             assert result.is_error is True
@@ -167,13 +167,13 @@ async def test_an_unknown_space_and_a_text_already_there(caplog):
             )
         assert twice.is_error is True
         assert _text(twice) == (
-            "Error executing tool move_memory: This text already exists in space mv322-a"
+            "Error executing tool move_memory: This text already exists in space errors-a"
         )
         assert await _state() == before
         _nowhere_in_log(caplog, MARKER)
     finally:
         await execute_query("TRUNCATE chunks CASCADE")
-        await execute_query("DELETE FROM memory_spaces WHERE name = 'mv322-a'")
+        await execute_query("DELETE FROM memory_spaces WHERE name = 'errors-a'")
 
 
 @pytest.mark.parametrize(
@@ -381,25 +381,25 @@ async def test_a_wrong_setting_at_connect_is_a_fault(monkeypatch, caplog):
 @contextlib.asynccontextmanager
 async def _constraint():
     await execute_query(
-        "ALTER TABLE chunks ADD CONSTRAINT mv322_no CHECK (content NOT LIKE '%CANARY%') NOT VALID"
+        "ALTER TABLE chunks ADD CONSTRAINT errors_no CHECK (content NOT LIKE '%CANARY%') NOT VALID"
     )
     try:
         yield
     finally:
-        await execute_query("ALTER TABLE chunks DROP CONSTRAINT mv322_no")
+        await execute_query("ALTER TABLE chunks DROP CONSTRAINT errors_no")
 
 
 @contextlib.asynccontextmanager
 async def _renamed_table():
-    await execute_query("ALTER TABLE chunks RENAME TO mv322_chunks")
+    await execute_query("ALTER TABLE chunks RENAME TO errors_chunks")
     try:
         yield
     finally:
-        await execute_query("ALTER TABLE mv322_chunks RENAME TO chunks")
+        await execute_query("ALTER TABLE errors_chunks RENAME TO chunks")
 
 
 def _no_raw_text(text: str) -> None:
-    for word in ("CANARY", "mv322", "chunks", "SELECT", "INSERT", "relation", "/"):
+    for word in ("CANARY", "errors_", "chunks", "SELECT", "INSERT", "relation", "/"):
         assert word not in text
 
 
@@ -459,7 +459,7 @@ async def test_a_resource_fault(caplog):
             [line] = _lines_with(caplog, reference)
             assert f"resource {uri}" in line
             assert "UndefinedTable" in line
-    _nowhere_in_log(caplog, "mv322")
+    _nowhere_in_log(caplog, 'relation "')
 
 
 async def test_an_unknown_resource_is_still_invalid_params(caplog):

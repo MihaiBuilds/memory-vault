@@ -90,7 +90,7 @@ memory-vault migrate
 memory-vault status   # sanity check
 
 # Run the API in dev mode
-uvicorn memory_vault.api.app:app --reload --port 8000
+uvicorn memory_vault.api.server:app --reload --port 8000
 ```
 
 ### Dashboard setup

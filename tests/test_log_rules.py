@@ -448,7 +448,7 @@ async def test_space_and_entity_names_are_not_logged(client, auth_headers, lines
     from memory_vault.models.db import execute_query, execute_returning
     from memory_vault.services.spaces import ensure_space
 
-    name = "mv322-name-not-for-the-log"
+    name = "errors-name-not-for-the-log"
     await execute_query("DELETE FROM memory_spaces WHERE name = %s", (name,), commit=True)
     space_id = await ensure_space(name)
     ids = []
@@ -629,3 +629,14 @@ def test_a_failed_download_is_named_in_the_log(tmp_path):
     assert line["event"] == (
         "Failed to load embedding model made-up-org/made-up-model: " + " ".join(raised.split())
     )
+
+
+def test_the_api_is_started_without_websockets(monkeypatch):
+    from memory_vault.api import server
+
+    started = {}
+    monkeypatch.setattr(server.uvicorn, "run", lambda *args, **kwargs: started.update(kwargs))
+
+    server.main()
+
+    assert started["ws"] == "none"
