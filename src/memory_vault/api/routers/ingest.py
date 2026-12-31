@@ -7,7 +7,6 @@ import logging
 import tempfile
 from pathlib import Path
 
-import psycopg
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 
 from memory_vault import input_checks
@@ -18,6 +17,7 @@ from memory_vault.api.schemas import (
     IngestResponse,
     IngestTextRequest,
 )
+from memory_vault.models.db import database_unreachable
 from memory_vault.services.ingestion import IngestionJob, IngestionPipeline, ingest_text
 from memory_vault.services.spaces import InvalidSpaceName, ensure_space
 
@@ -68,22 +68,6 @@ def _reject_bad_filename(filename: str) -> str | None:
     return None
 
 
-# The codes a server gives when it ends a connection or takes none.
-_ENDED_BY_SERVER = ("57P01", "57P02", "57P03", "57P05")
-
-
-def _database_unreachable(error: Exception) -> bool:
-    """Whether `error` says that the connection to the database is gone.
-
-    An error without a code comes from the client side: no connection was made,
-    or it broke. Class 08 is the server's own class for connection errors.
-    """
-    if not isinstance(error, psycopg.OperationalError):
-        return False
-    code = error.sqlstate
-    return code is None or code.startswith("08") or code in _ENDED_BY_SERVER
-
-
 def _reason(job: IngestionJob, filename: str) -> str:
     """Why a job failed, naming the file as the caller did."""
     if isinstance(job.error, OSError):
@@ -95,7 +79,7 @@ def _reason(job: IngestionJob, filename: str) -> str:
 def _file_result(job: IngestionJob, filename: str) -> IngestFileResult:
     error = None
     if job.error is not None:
-        error = _UNAVAILABLE if _database_unreachable(job.error) else _reason(job, filename)
+        error = _UNAVAILABLE if database_unreachable(job.error) else _reason(job, filename)
     elif job.only_white_space:
         error = _ONLY_WHITE_SPACE
     elif job.nothing_to_store:
@@ -276,14 +260,15 @@ async def ingest_file_endpoint(
         except Exception as exc:
             # Don't leak the underlying exception message to the client —
             # it can include filesystem paths from temp upload handling.
-            # Full traceback goes to logs, X-Request-ID lets users correlate.
-            logger.exception("Ingestion pipeline crashed for %s", filename)
+            # The log names the kind of error (LOG_LEVEL=DEBUG adds the
+            # traceback); X-Request-ID lets users correlate.
+            logger.exception("Ingestion pipeline crashed")
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Ingestion failed. Check server logs.",
             ) from exc
 
-        if job.error is not None and _database_unreachable(job.error):
+        if job.error is not None and database_unreachable(job.error):
             # The same 503 as for every other request.
             raise job.error
 
@@ -345,7 +330,7 @@ async def _spool_upload(
     except OSError:
         if tmp_path:
             Path(tmp_path).unlink(missing_ok=True)
-        logger.exception("Failed to spool upload %s", filename)
+        logger.exception("Failed to spool an upload")
         return None, 0, "Could not read the uploaded file."
     except BaseException:
         # BaseException because CancelledError is not an Exception. The caller

@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from memory_vault.mcp import server as mcp
 from memory_vault.models.db import execute_query, fetch_one
@@ -110,9 +111,8 @@ class TestAgeFilter:
         assert not await _exists(chunk_id)
 
     async def test_negative_days_is_rejected(self):
-        result = json.loads(await mcp.purge_forgotten(older_than_days=-1))
-        assert result["success"] is False
-        assert "negative" in result["error"].lower()
+        with pytest.raises(ToolError, match="older_than_days must be between 0 and 3650"):
+            await mcp.purge_forgotten(older_than_days=-1)
 
 
 class TestActiveMemoriesAreNeverTouched:

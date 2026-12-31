@@ -27,6 +27,8 @@ Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.yml) — it walk
 
 ```bash
 docker compose exec app memory-vault diagnose
+# then copy the zip out, with the file name the command printed:
+docker compose cp app:/var/log/memory-vault/<file> .
 ```
 
 (Or `memory-vault diagnose` directly if you're running on the host.)
@@ -88,7 +90,7 @@ memory-vault migrate
 memory-vault status   # sanity check
 
 # Run the API in dev mode
-uvicorn memory_vault.api.app:app --reload --port 8000
+uvicorn memory_vault.api.server:app --reload --port 8000
 ```
 
 ### Dashboard setup

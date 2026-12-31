@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 pytestmark = pytest.mark.asyncio
 
@@ -52,39 +53,33 @@ class TestRememberRunsExtraction:
         _run_extraction swallows exceptions internally; verify remember
         still returns stored=True in that scenario."""
         from memory_vault.mcp import server
+        from memory_vault.models.db import fetch_one
 
         async def _boom(*_args, **_kwargs):
             raise RuntimeError("simulated extraction failure")
 
         monkeypatch.setattr(server, "_run_extraction", _boom)
-        # The mocked _run_extraction raises, but remember's outer try/except
-        # catches it. The chunk INSERT itself succeeded first, so the reply
-        # should reflect a stored=False only if the caller-visible payload
-        # changed. Verify no exception escapes to the tool boundary.
-        result = json.loads(
+        # The real helper swallows its errors. Even if one got out, the call
+        # would fail after the chunk was committed.
+        with pytest.raises(RuntimeError):
             await server.remember("unique_extraction_token_BETA content whose extraction blows up")
-        )
-        # Outer try/except catches; either stored=True (extraction ran after
-        # commit and its failure was swallowed elsewhere) or stored=False with
-        # an error. Both shapes are acceptable — the invariant is "no unhandled
-        # exception."
-        assert "stored" in result
+
+        row = await fetch_one("SELECT COUNT(*) AS n FROM chunks")
+        assert row["n"] == 1
 
 
 class TestRememberEmptyTextGuard:
     async def test_empty_text_rejected(self):
         from memory_vault.mcp.server import remember
 
-        result = json.loads(await remember(""))
-        assert result.get("stored") is False
-        assert "empty" in result.get("error", "").lower()
+        with pytest.raises(ToolError, match="empty"):
+            await remember("")
 
     async def test_oversized_text_rejected(self):
         from memory_vault.mcp.server import remember
 
-        result = json.loads(await remember("x" * 1_000_001))
-        assert result.get("stored") is False
-        assert "1,000,000" in result.get("error", "") or "limit" in result.get("error", "").lower()
+        with pytest.raises(ToolError, match="1,000,000"):
+            await remember("x" * 1_000_001)
 
     async def test_boundary_text_length_accepted(self):
         """Exactly 1,000,000 chars is the max; must be accepted."""

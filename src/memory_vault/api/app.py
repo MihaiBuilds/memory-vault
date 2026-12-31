@@ -8,7 +8,6 @@ checks and rate limit, and lifespan-managed database pool.
 from __future__ import annotations
 
 import logging
-import math
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,38 +29,29 @@ from memory_vault.api.middleware import (
 from memory_vault.api.request_guard import RequestGuard, listed_origins
 from memory_vault.api.routers import chat, chunks, graph, health, ingest, search, spaces
 from memory_vault.config import InvalidSetting, env_int
-from memory_vault.logging_config import configure_logging
+from memory_vault.logging_config import configure_logging, is_logged, mark_logged
 from memory_vault.mcp.http_transport import mcp_http_lifespan, mount_mcp_http
 from memory_vault.models.db import close_pool, init_pool
 
 configure_logging()
 logger = logging.getLogger(__name__)
 
-# How deep a refused body is repeated in a 422.
-_ECHO_DEPTH = 32
 
+def _encodable(value: object) -> object:
+    """A part of a 422 error, as it can always be sent back as JSON.
 
-def _encodable(value: object, depth: int = 0) -> object:
-    """`value`, which came from a request, as it can always be sent back as JSON.
-
-    Half a character, NaN, Infinity, bytes that are not UTF-8 and very deep
-    nesting each turned the 422 itself into a server error.
+    The name of an unknown field, which comes from the request, can hold half a
+    character, and an error's context can hold an exception object.
     """
-    if value is None or isinstance(value, bool | int):
+    if value is None or isinstance(value, bool | int | float):
         return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
     if isinstance(value, str):
         return input_checks.replace_half_characters(value)
-    if isinstance(value, bytes):
-        return value.decode("utf-8", "replace")
-    if depth >= _ECHO_DEPTH:
-        return None
     if isinstance(value, dict):
-        return {_encodable(str(k)): _encodable(v, depth + 1) for k, v in value.items()}
+        return {_encodable(str(k)): _encodable(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return [_encodable(v, depth + 1) for v in value]
-    # An exception object in an error's context: its words are already in `msg`.
+        return [_encodable(v) for v in value]
+    # An exception object: its words are already in `msg`.
     return {}
 
 
@@ -130,16 +120,13 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestIDMiddleware)
 
     @app.exception_handler(RequestValidationError)
-    async def _invalid_request(request: Request, exc: RequestValidationError):
-        # Chat errors name the field only, without what was sent.
-        chat_request = request.scope.get("endpoint") in (chat.chat, chat.chat_stream)
-        errors = []
-        for error in exc.errors():
-            entry = {key: _encodable(value) for key, value in error.items()}
-            # Our own checks name the field and never repeat its value.
-            if "input" in entry and (chat_request or error.get("type") == "value_error"):
-                entry["input"] = None
-            errors.append(entry)
+    async def _invalid_request(_request: Request, exc: RequestValidationError):
+        # `loc`, `msg` and `type` say what is wrong. What was sent is never
+        # repeated: it can be a memory, a question or a key.
+        errors = [
+            {key: None if key == "input" else _encodable(value) for key, value in error.items()}
+            for error in exc.errors()
+        ]
         return JSONResponse(status_code=422, content={"detail": errors})
 
     @app.exception_handler(psycopg.OperationalError)
@@ -162,7 +149,9 @@ def create_app() -> FastAPI:
         # begun.
         if isinstance(exc, HTTPException):
             raise exc
-        logger.exception("Unhandled error in request")
+        if not is_logged(exc):
+            logger.exception("Unhandled error in request")
+            mark_logged(exc)
         return server_error_response()
 
     app.include_router(health.router)

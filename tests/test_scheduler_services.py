@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from memory_vault.models.db import fetch_one
 from memory_vault.services import maintenance
@@ -78,9 +79,8 @@ class TestPurge:
     async def test_mcp_tool_still_refuses_negative_ages(self):
         from memory_vault.mcp import server
 
-        result = json.loads(await server.purge_forgotten(older_than_days=-1))
-
-        assert result["success"] is False
+        with pytest.raises(ToolError, match="older_than_days"):
+            await server.purge_forgotten(older_than_days=-1)
 
 
 class TestWarmIndex:

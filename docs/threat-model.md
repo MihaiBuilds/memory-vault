@@ -99,8 +99,8 @@ supplies. Memory Vault does not restrict where that points; see
 | Path traversal in static file serving | `_safe_static_path()` sanitises with `os.path.commonpath` and `os.path.realpath`, and rejects malformed input before composition |
 | XSS in the dashboard | React's default escaping; no `dangerouslySetInnerHTML`, no `eval`, no `new Function` anywhere in the web source |
 | Denial of service via oversized inputs | Search queries capped at 8,000 characters; chat messages at 32,000; ingested text at 1,000,000; file uploads stream to disk and abort at 25 MB. Request bodies are also limited per route (16 MB for JSON, 26 MB for one file, 101 MB for a batch of files), counted as they arrive when no length is declared. Requests need a valid token before the body is accepted |
-| Stack-trace leakage in error responses | A global exception handler returns a generic 500 with no traceback; `psycopg.OperationalError` returns a generic 503. Full traces go to logs only, correlated by `X-Request-ID` |
-| Credentials leaking via the diagnostic bundle | `memory-vault diagnose` redacts bearer tokens, `mv_*` values, password/secret/api_key pairs, and known sensitive environment variables before producing the zip |
+| Stack-trace leakage in error responses | A global exception handler returns a generic 500 with no traceback; `psycopg.OperationalError` returns a generic 503. A fault in an MCP call answers with a general sentence, not the error's own text. At the default `LOG_LEVEL` the log gets the kind of error and its place, without the error's text; `LOG_LEVEL=DEBUG` adds the traceback. Lines are correlated by `X-Request-ID` |
+| Credentials leaking via the diagnostic bundle | `memory-vault diagnose` redacts, in every file of the zip, bearer tokens, `mv_*` values, authorization headers, password/secret/api_key pairs, SQL `PASSWORD` values, some common kinds of key, addresses, and known sensitive environment variables. It does not add the computer's name and writes the home folder as `~`. This is a safety net, not a guarantee: read the bundle before sharing it |
 
 ---
 
@@ -211,8 +211,11 @@ up`), and it does nothing until you add a schedule.
   unredacted error text, to its log file.** Use it to debug and turn it off
   again; the log file sits on a volume the app shares. The shared database
   helpers follow the same rule: the SQL and the exception class at the default
-  level, the traceback only at DEBUG. The callers' own error logging in the API
-  and MCP paths is unchanged and can still write raw exception text.
+  level, the traceback only at DEBUG. The API and MCP paths log the kind of
+  error and its place at the default level, without the error's text; errors at
+  start, while connecting and while loading the embedding model, and the lines of
+  the web server and the database driver, keep their words, with secrets hidden.
+  A log written with DEBUG can hold stored text and secrets.
 - **One scheduler.** It holds a database lock, so a second one exits. If it
   loses the lock connection it exits with an error rather than carry on.
 - **The Docker service** publishes no port, runs no migrations, carries no

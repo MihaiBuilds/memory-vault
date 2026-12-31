@@ -199,7 +199,7 @@ async def delete_space(name: str) -> None:
 
             await conn.execute("DELETE FROM memory_spaces WHERE id = %s", (space_id,))
 
-    logger.info("Space deleted: %s", _sanitized_for_log(name))
+    logger.info("Space deleted: id %s", space_id)
 
 
 async def move_chunk(chunk_id: str, target_space: str) -> dict[str, Any]:
@@ -344,7 +344,7 @@ async def ensure_space(name: str) -> int:
         # newline or control character, so this cannot change what is written;
         # it makes the sanitisation visible at the point of use, to readers and
         # to static analysis alike.
-        logger.info("Created space on first write: %s", _sanitized_for_log(name))
+        logger.info("Created space on first write: id %s", row["id"])
         return int(row["id"])
 
     # The conflict fired: another caller created it between our read and our
