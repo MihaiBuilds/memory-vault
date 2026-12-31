@@ -528,7 +528,12 @@ class RequestGuard:
 
     async def _lookup_failed(self, send, exc: Exception) -> None:
         if isinstance(exc, psycopg.Error):
-            logger.warning("Token lookup could not reach the database: %s", exc)
+            logger.warning(
+                "Token lookup could not reach the database: %s",
+                exc,
+                # Only with DEBUG: below it the record rules would name the error twice.
+                exc_info=exc if logger.isEnabledFor(logging.DEBUG) else None,
+            )
             await _respond(
                 send,
                 503,

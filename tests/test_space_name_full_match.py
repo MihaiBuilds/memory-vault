@@ -11,9 +11,9 @@ created that way earlier stay readable and usable.
 from __future__ import annotations
 
 import argparse
-import json
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from memory_vault import cli
 from memory_vault.mcp import server as mcp
@@ -103,9 +103,9 @@ class TestMcp:
     async def test_remember_into_a_name_with_a_line_break_creates_no_space(self):
         before = await _space_names()
 
-        result = json.loads(await mcp.remember(text="some note", space=BROKEN))
+        with pytest.raises(ToolError, match="Unknown space"):
+            await mcp.remember(text="some note", space=BROKEN)
 
-        assert result["stored"] is False
         assert await _space_names() == before
 
 

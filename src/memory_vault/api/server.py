@@ -16,6 +16,10 @@ def main() -> None:
         host=settings.api_host,
         port=settings.api_port,
         log_level="info",
+        # The API does not use WebSockets: such a request is served as a normal
+        # GET. uvicorn then logs two warnings, one of which says to install a
+        # WebSocket library; that is expected, none is needed.
+        ws="none",
     )
 
 

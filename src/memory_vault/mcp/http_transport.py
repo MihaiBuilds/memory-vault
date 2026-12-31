@@ -23,6 +23,7 @@ from contextlib import asynccontextmanager
 from starlette.applications import Starlette
 
 from memory_vault.config import env_str
+from memory_vault.logging_config import error_words
 
 # `memory_vault.mcp.auth` is imported inside `build_mcp_http_app`, not here.
 # It reads the token lookup from `memory_vault.api.deps`, and
@@ -261,14 +262,16 @@ def mount_mcp_http(app) -> bool:
     try:
         transport = build_mcp_http_app()
         app.mount(MCP_MOUNT_PATH, transport)
-    except Exception:
+    except Exception as exc:
         # A transport that fails to build must not stop the REST API from
         # serving. The operator asked for it, so this is loud — but the
         # process still starts, and the dashboard and API still work.
-        logger.exception(
+        logger.error(
             "MCP HTTP transport failed to start; the REST API is unaffected. "
-            "MCP over HTTP will not be available at %s",
+            "MCP over HTTP will not be available at %s: %s",
             MCP_MOUNT_PATH,
+            error_words(exc),
+            exc_info=exc if logger.isEnabledFor(logging.DEBUG) else None,
         )
         return False
 

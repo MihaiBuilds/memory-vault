@@ -14,6 +14,7 @@ import shlex
 import sys
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from memory_vault import cli
 from memory_vault.api import app as app_module
@@ -116,10 +117,9 @@ class TestNothingIsDeleted:
         await _seed()
         before = await _state()
 
-        result = json.loads(await mcp.purge_forgotten(older_than_days=-1))
+        with pytest.raises(ToolError, match="older_than_days must be between 0 and 3650"):
+            await mcp.purge_forgotten(older_than_days=-1)
 
-        assert result["success"] is False
-        assert "negative" in result["error"].lower()
         assert await _state() == before
 
     async def test_the_shared_purge_function_is_never_called(self, monkeypatch):

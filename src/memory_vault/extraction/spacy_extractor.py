@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import TYPE_CHECKING
 
+from memory_vault.logging_config import error_words
+
 if TYPE_CHECKING:
     from spacy.language import Language
 
@@ -84,19 +86,24 @@ def _get_nlp() -> Language | None:
 
             _nlp = spacy.load(SPACY_MODEL)
         except ImportError as exc:
-            logger.warning("spaCy not installed; entity extraction disabled (%s)", exc)
+            logger.warning("spaCy not installed; entity extraction disabled (%s)", error_words(exc))
         except OSError as exc:
             logger.warning(
                 "spaCy model %r not installed; extraction disabled. "
                 "Install with: python -m spacy download %s (%s)",
                 SPACY_MODEL,
                 SPACY_MODEL,
-                exc,
+                error_words(exc),
             )
-        except Exception:
+        except Exception as exc:
             # A damaged model raises ValueError and others. Without this, every
             # save would repeat the whole load only to fail again.
-            logger.exception("spaCy model %r failed to load; extraction disabled", SPACY_MODEL)
+            logger.error(
+                "spaCy model %r failed to load; extraction disabled: %s",
+                SPACY_MODEL,
+                error_words(exc),
+                exc_info=exc if logger.isEnabledFor(logging.DEBUG) else None,
+            )
         # Set last: a reader that skips the lock must never see True before
         # _nlp has its final value.
         _load_attempted = True

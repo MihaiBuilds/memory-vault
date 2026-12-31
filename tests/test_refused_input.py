@@ -10,6 +10,7 @@ import logging
 
 import pytest
 import pytest_asyncio
+from mcp.server.mcpserver.exceptions import ToolError
 
 from memory_vault import cli
 from memory_vault.api.routers import chat as chat_router
@@ -229,24 +230,24 @@ class TestMcpText:
     async def test_remember(self, field, kind):
         before = await _space_names()
 
-        answer = json.loads(await mcp_server.remember(**{"text": "Ada", field: BAD[kind]}))
+        with pytest.raises(ToolError) as caught:
+            await mcp_server.remember(**{"text": "Ada", field: BAD[kind]})
 
-        assert answer == {"stored": False, "error": f"{field} {NOT_STORABLE}"}
+        assert str(caught.value) == f"{field} {NOT_STORABLE}"
         await _nothing_stored(before)
 
     @pytest.mark.parametrize("kind", BAD)
     async def test_move_memory(self, kind):
-        answer = json.loads(
+        with pytest.raises(ToolError) as caught:
             await mcp_server.move_memory("00000000-0000-0000-0000-000000000000", BAD[kind])
-        )
 
-        assert answer == {"success": False, "error": f"target_space {NOT_STORABLE}"}
+        assert str(caught.value) == f"target_space {NOT_STORABLE}"
 
     async def test_recall_since(self):
-        answer = json.loads(await mcp_server.recall(query="Ada", since="\ud800"))
+        with pytest.raises(ToolError) as caught:
+            await mcp_server.recall(query="Ada", since="\ud800")
 
-        assert answer["status"] == "error"
-        assert answer["message"] == "since must not contain half a character."
+        assert str(caught.value) == "since must not contain half a character."
 
 
 class TestCliText:
@@ -371,12 +372,10 @@ class TestOnlyWhiteSpace:
 
     @pytest.mark.parametrize("text", WHITE_SPACE)
     async def test_remember(self, text):
-        answer = json.loads(await mcp_server.remember(text))
+        with pytest.raises(ToolError) as caught:
+            await mcp_server.remember(text)
 
-        assert answer == {
-            "stored": False,
-            "error": "text must contain something other than white space.",
-        }
+        assert str(caught.value) == "text must contain something other than white space."
         assert await _chunks() == 0
 
     async def test_text_is_stored_as_sent(self, client, auth_headers):
@@ -407,15 +406,12 @@ class TestNumbersIdsDates:
 
     async def test_list_memories_offset(self):
         ok = json.loads(await mcp_server.list_memories(offset=TOP))
-        over = json.loads(await mcp_server.list_memories(offset=10**30))
+        with pytest.raises(ToolError) as over:
+            await mcp_server.list_memories(offset=10**30)
 
         assert ok["status"] == "ok"
         assert ok["memories"] == []
-        assert over == {
-            "status": "error",
-            "memories": [],
-            "message": "offset cannot be larger than 2,147,483,647.",
-        }
+        assert str(over.value) == "offset cannot be larger than 2,147,483,647."
 
     @pytest.mark.parametrize("value", ["abc", "", "a%00"])
     async def test_entity_id_must_be_an_id(self, client, auth_headers, value):
@@ -447,11 +443,12 @@ class TestNumbersIdsDates:
         r = await client.post(
             "/api/search", json={"query": "Ada", "since": since}, headers=auth_headers
         )
-        answer = json.loads(await mcp_server.recall(query="Ada", since=since))
+        with pytest.raises(ToolError) as answer:
+            await mcp_server.recall(query="Ada", since=since)
 
         assert r.status_code == 400, r.text
         assert "Invalid date" in r.text
-        assert "Invalid date" in answer["error"]
+        assert "Invalid date" in str(answer.value)
 
     async def test_an_ordinary_date(self, client, auth_headers):
         r = await client.post(
@@ -633,13 +630,16 @@ class TestAgain:
     async def test_a_refused_remember_then_the_corrected_one(self, wrong):
         right = {"text": "Ada retried", "space": "default", "source": "s", "speaker": "human"}
 
-        first = json.loads(await mcp_server.remember(**{**right, **wrong}))
-        again = json.loads(await mcp_server.remember(**{**right, **wrong}))
+        refusals = []
+        for _ in range(2):
+            with pytest.raises(ToolError) as caught:
+                await mcp_server.remember(**{**right, **wrong})
+            refusals.append(str(caught.value))
         fixed = json.loads(await mcp_server.remember(**right))
 
+        first, again = refusals
         assert first == again
-        assert first["stored"] is False
-        assert first["error"].startswith(f"{next(iter(wrong))} must ")
+        assert first.startswith(f"{next(iter(wrong))} must ")
         assert fixed["stored"] is True
         assert await _chunks() == 1
 
@@ -668,7 +668,8 @@ class TestAgain:
                 client, "/api/search", {"query": "x", "spaces": ["SECRET-B\x00"]}, auth_headers
             )
             await _upload(client, auth_headers, [("file", "SECRET-C\x00.md", b"Ada")])
-            await mcp_server.remember("SECRET-D\x00")
+            with pytest.raises(ToolError):
+                await mcp_server.remember("SECRET-D\x00")
             await client.get("/api/chunks?space=SECRET-E%00", headers=auth_headers)
 
         ours = [r for r in caplog.records if r.name.startswith(("memory_vault", "mcp.memory"))]

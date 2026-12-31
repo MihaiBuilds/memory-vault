@@ -5,6 +5,8 @@ import logging
 
 import pytest
 import pytest_asyncio
+from mcp.server.mcpserver.exceptions import ToolError
+from psycopg_pool import PoolTimeout
 
 from memory_vault.api import app as app_module
 from memory_vault.mcp import http_transport
@@ -47,6 +49,12 @@ async def _call(**kw):
     return json.loads(await mcp_server.list_memories(**kw))
 
 
+async def _refused(**kw) -> str:
+    with pytest.raises(ToolError) as caught:
+        await mcp_server.list_memories(**kw)
+    return str(caught.value)
+
+
 async def _seed(*texts: str, space: str = "list-a") -> list[str]:
     return [await ingest_text(text, space=space) for text in texts]
 
@@ -87,13 +95,7 @@ async def test_row_and_envelope_shape():
 
 @pytest.mark.parametrize("limit", [0, 201])
 async def test_limit_out_of_range_rejected(limit):
-    response = await _call(limit=limit)
-
-    assert response == {
-        "status": "error",
-        "memories": [],
-        "message": "limit must be between 1 and 200.",
-    }
+    assert await _refused(limit=limit) == "limit must be between 1 and 200."
 
 
 @pytest.mark.parametrize("limit", [1, 200])
@@ -102,25 +104,18 @@ async def test_limit_bounds_accepted(limit):
 
 
 async def test_negative_offset_rejected():
-    response = await _call(offset=-1)
-
-    assert response["status"] == "error"
-    assert response["message"] == "offset cannot be negative."
+    assert await _refused(offset=-1) == "offset cannot be negative."
 
 
 async def test_bad_sort_rejected():
-    response = await _call(sort="oldest")
-
-    assert response["status"] == "error"
-    assert response["message"] == "sort must be 'recent' or 'importance'."
+    assert await _refused(sort="oldest") == "sort must be 'recent' or 'importance'."
 
 
 @pytest.mark.parametrize("preview_chars", [0, 1001])
 async def test_preview_chars_out_of_range_rejected(preview_chars):
-    response = await _call(preview_chars=preview_chars)
+    message = await _refused(preview_chars=preview_chars)
 
-    assert response["status"] == "error"
-    assert response["message"] == "preview_chars must be between 1 and 1000."
+    assert message == "preview_chars must be between 1 and 1000."
 
 
 async def test_unknown_space_returns_zero_rows():
@@ -156,10 +151,7 @@ async def test_no_space_means_all_spaces():
 async def test_an_empty_space_is_refused():
     await _seed("a one")
 
-    response = await _call(space="")
-
-    assert response["status"] == "error"
-    assert response["memories"] == []
+    assert "space must not be empty" in await _refused(space="")
 
 
 async def test_forgotten_hidden_by_default():
@@ -309,18 +301,17 @@ async def test_no_memory_text_in_logs(caplog):
 
 
 async def test_offline(monkeypatch):
-    async def down() -> bool:
-        return False
+    async def down() -> None:
+        raise PoolTimeout("no connection")
 
     monkeypatch.setattr(mcp_server, "_ensure_db", down)
 
-    assert await _call() == {
-        "status": "offline",
-        "memories": [],
-        "message": "Database is not available.",
-    }
+    result = await _call_tool("list_memories", {})
+
+    assert result.is_error is True
+    assert _text(result).endswith("The database is not available. Try again later.")
     # Arguments are checked before the database is touched.
-    assert (await _call(limit=0))["status"] == "error"
+    assert await _refused(limit=0) == "limit must be between 1 and 200."
 
 
 async def test_query_failure_returns_error(monkeypatch):
@@ -329,7 +320,13 @@ async def test_query_failure_returns_error(monkeypatch):
 
     monkeypatch.setattr(mcp_server, "list_chunk_rows", boom)
 
-    assert await _call() == {"status": "error", "memories": [], "message": "query exploded"}
+    result = await _call_tool("list_memories", {})
+
+    assert result.is_error is True
+    assert _text(result).startswith(
+        "Error executing tool list_memories: The server could not finish this call."
+    )
+    assert "query exploded" not in _text(result)
 
 
 async def test_query_failure_does_not_log_the_error_text(monkeypatch, caplog):
@@ -338,11 +335,14 @@ async def test_query_failure_does_not_log_the_error_text(monkeypatch, caplog):
         raise RuntimeError("bad value: list-a")
 
     monkeypatch.setattr(mcp_server, "list_chunk_rows", boom)
-    caplog.set_level(logging.DEBUG)
+    # The default level: with DEBUG the log has the traceback, on purpose.
+    caplog.set_level(logging.INFO)
 
-    await _call(space="list-a")
+    result = await _call_tool("list_memories", {"space": "list-a"})
 
-    assert "list_memories failed: RuntimeError" in caplog.messages
+    assert "bad value" not in _text(result)
+    [line] = [m for m in caplog.messages if m.startswith("MCP call failed: tool list_memories")]
+    assert ": RuntimeError at mcp/server.py:" in line
     assert "list-a" not in caplog.text
 
 

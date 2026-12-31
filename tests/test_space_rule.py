@@ -14,6 +14,7 @@ import logging
 import psycopg
 import pytest
 import pytest_asyncio
+from mcp.server.mcpserver.exceptions import ToolError
 
 from memory_vault import cli
 from memory_vault.api.routers import chat as chat_router
@@ -23,7 +24,7 @@ from memory_vault.models.db import execute_query, fetch_all, fetch_one
 from memory_vault.services import search as search_mod
 from memory_vault.services import spaces as spaces_mod
 from memory_vault.services.ingestion import ingest_text
-from tests.test_mcp_recall_arguments import _call_over_http
+from tests.test_mcp_recall_arguments import _call, _call_over_http, _text
 
 _NAMES = ("rule-a", "rule-b", "rule-new", "old\n")
 DEAD_LLM = "http://127.0.0.1:1"
@@ -307,37 +308,27 @@ async def _first_names() -> list[str]:
 class TestMcp:
     @pytest.mark.parametrize("value", [[], [""], ["  "], ["rule-a", ""]])
     async def test_recall_refuses_an_empty_value(self, value):
-        answer = await _recall(spaces=value)
+        with pytest.raises(ToolError) as caught:
+            await _recall(spaces=value)
 
-        assert answer == {
-            "status": "error",
-            "results": [],
-            "message": "spaces must not be empty. Leave it out to use every space.",
-        }
+        assert str(caught.value) == "spaces must not be empty. Leave it out to use every space."
 
     @pytest.mark.parametrize("name", UNSTORABLE)
     async def test_recall_refuses_nul_and_half_a_character(self, name):
-        answer = await _recall(spaces=[name])
-
-        assert answer["status"] == "error"
-        assert "spaces must not contain" in answer["message"]
+        with pytest.raises(ToolError, match="spaces must not contain"):
+            await _recall(spaces=[name])
 
     @pytest.mark.parametrize("value", EMPTY_VALUES)
     async def test_list_memories_refuses_an_empty_value(self, value):
-        answer = await _list(space=value)
+        with pytest.raises(ToolError) as caught:
+            await _list(space=value)
 
-        assert answer == {
-            "status": "error",
-            "memories": [],
-            "message": "space must not be empty. Leave it out to use every space.",
-        }
+        assert str(caught.value) == "space must not be empty. Leave it out to use every space."
 
     @pytest.mark.parametrize("name", UNSTORABLE)
     async def test_list_memories_refuses_nul_and_half_a_character(self, name):
-        answer = await _list(space=name)
-
-        assert answer["status"] == "error"
-        assert "space must not contain" in answer["message"]
+        with pytest.raises(ToolError, match="space must not contain"):
+            await _list(space=name)
 
     async def test_recall_known_and_unknown(self):
         answer = await _recall(spaces=["rule-a", "nope"])
@@ -480,10 +471,16 @@ class TestOutage:
         assert "unknown_spaces" not in r.text
 
     async def test_mcp_names_no_space(self, database_away):
-        for answer in (await _recall(spaces=["rule-a", "nope"]), await _list(space="nope")):
-            assert answer["status"] == "error"
-            assert "nope" not in json.dumps(answer)
-            assert "unknown_spaces" not in answer
+        for tool, arguments in (
+            ("recall", {"query": "Ada", "spaces": ["rule-a", "nope"]}),
+            ("list_memories", {"space": "nope"}),
+        ):
+            result = await _call(tool, arguments)
+
+            assert result.is_error is True
+            assert _text(result).endswith("The database is not available. Try again later.")
+            assert "nope" not in _text(result)
+            assert "unknown_spaces" not in _text(result)
 
 
 # ---------------------------------------------------------------------------
