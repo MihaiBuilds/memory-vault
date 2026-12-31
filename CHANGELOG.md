@@ -50,12 +50,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   model cache. onnxruntime's own telemetry, which is on by default, is turned
   off. Intel Macs can no longer install Memory Vault without Docker, because
   onnxruntime publishes no build for them. Closes #33.
+- A failed MCP call has `isError: true` and a plain sentence instead of JSON.
+  Before, only unknown or wrongly typed arguments did. "Nothing found" and
+  "already exists" are still normal answers.
+- The MCP resources report an error when the database is offline, instead of an
+  empty list.
+- MCP `remember` accepts only `human` or `assistant` as `speaker`, and stores
+  `assistant` when it is left out.
+- `purge_forgotten` over MCP takes 0 to 3650 days.
+- At the default `LOG_LEVEL`, a fault is one line with the kind of error and its
+  place, without the error's text. `LOG_LEVEL=DEBUG` adds the traceback, now also
+  for `python -m memory_vault.mcp`. The access log no longer shows the query
+  string.
+- A 422 answer no longer repeats the values that were sent; `input` is `null`.
 
 ### Fixed
 
 - An upload that ends before it is complete is refused with a clear error, and
   nothing of it is stored. Before, some of its files could be stored, or a file
   could land in the `default` space.
+- `docker compose exec app memory-vault diagnose` works again with the shipped
+  compose file.
 - Chat says so when the model returns no text or reports an error. A failed
   question goes back into the field and is left out of the next request.
 - Search and Chat show readable errors, and Search no longer shows old results
@@ -80,6 +95,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Text with a NUL character or half a character, a wrong id, a page number that
   is too large and a date out of range get a clear error instead of a server
   error. Text of only spaces is no longer stored.
+- MCP errors no longer show the database's own message, for example for an
+  invalid id. They give a reference to the line in the server's log.
+- `memory-vault diagnose` hides more forms of passwords and authorization
+  headers, no longer adds the computer's name, and writes the home folder as `~`.
+- `memory-vault diagnose` no longer overwrites a file that already has the zip's
+  name; it stops with an error.
 - A pre-release tag no longer moves the `latest` image tag.
 
 - **spaCy loads on first use instead of at import.** The extractor called

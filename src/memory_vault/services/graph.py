@@ -172,8 +172,8 @@ async def _merge_in_one_transaction(winner_id: str, loser_id: str) -> dict[str, 
 
     logger.info(
         "Merged entity %s into %s: %d mentions, %d relationship endpoints",
-        loser["name"],
-        winner["name"],
+        loser_id,
+        winner_id,
         mentions_moved,
         sources_moved + targets_moved,
     )

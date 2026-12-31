@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from memory_vault.config import settings
+from memory_vault.logging_config import error_words
 
 if TYPE_CHECKING:
     from tokenizers import Tokenizer
@@ -248,7 +249,17 @@ def _get_model() -> _OnnxModel:
         # one waited, and constructing a second model wastes time and memory.
         if _model is None:
             logger.info("Loading embedding model: %s", settings.embedding_model)
-            model = _OnnxModel(settings.embedding_model)
+            try:
+                model = _OnnxModel(settings.embedding_model)
+            except Exception as e:
+                # The words stay, as for an error at start: they say what to
+                # change in the settings, and loading takes no caller's text.
+                logger.error(
+                    "Failed to load embedding model %s: %s",
+                    settings.embedding_model,
+                    error_words(e),
+                )
+                raise
             logger.info("Model loaded — dimensions=%d", settings.embedding_dimensions)
             _model = model
         return _model

@@ -28,7 +28,7 @@ TEXT = (Path(__file__).resolve().parent.parent / "ARCHITECTURE.md").read_text()
         "`/api/mcp/sse`",
         "`/api/mcp/http`",
         "spaces: list[str] = None, since: str = None",
-        'source="mcp", speaker="human"',
+        'source="mcp", speaker="assistant"',
         "`purge_forgotten`",
         "deletes nothing",
         "`move_memory`",
