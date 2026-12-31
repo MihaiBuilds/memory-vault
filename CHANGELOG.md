@@ -132,6 +132,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Docker health check follows `API_PORT`.
 - A batch upload that is cancelled while a file is being read no longer leaves
   that file's temporary copy behind.
+- `memory-vault api` starts on Windows without Docker. Before, it ended with an
+  error about the database settings, even when they were right.
 
 ## [1.8.2] — 2026-12-24
 

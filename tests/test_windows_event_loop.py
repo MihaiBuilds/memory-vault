@@ -69,7 +69,7 @@ class TestOnThisPlatform:
 
     @pytest.mark.skipif(sys.platform != "win32", reason="the Windows path")
     def test_it_selects_a_psycopg_compatible_loop_on_windows(self):  # pragma: no cover
-        """Runs only on Windows; CI is Linux, so this is for a local run there."""
+        """Runs only on Windows, where `.github/workflows/windows.yml` runs it in CI."""
         policy = asyncio.get_event_loop_policy()
         assert isinstance(policy, asyncio.WindowsSelectorEventLoopPolicy)
 

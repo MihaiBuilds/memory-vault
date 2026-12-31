@@ -1,0 +1,261 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, "release/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+# The API without Docker: a real PostgreSQL on the runner, the installed
+# `memory-vault` command, and the tests that only mean something with it.
+jobs:
+  api:
+    name: API without Docker on Windows (Python ${{ matrix.python-version }})
+    runs-on: windows-2025
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_NAME: memory_vault
+      DB_USER: memory_vault
+      DB_PASSWORD: memory_vault
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Check out pgvector
+        uses: actions/checkout@v7
+        with:
+          repository: pgvector/pgvector
+          ref: 5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc # v1.0.0
+          path: pgvector
+          persist-credentials: false
+
+      # Makefile.win finds PostgreSQL through PGROOT, which the runner sets.
+      - name: Build and install pgvector
+        shell: cmd
+        working-directory: pgvector
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat" && nmake /F Makefile.win && nmake /F Makefile.win install
+
+      # The image's own PostgreSQL service, which is stopped there. psql takes
+      # the administrator's login from the image's settings; -w makes it fail
+      # instead of asking. A failing program does not end a PowerShell step by
+      # itself, so each exit code is looked at.
+      - name: Start PostgreSQL and create the database
+        shell: pwsh
+        run: |
+          Set-Service -Name postgresql-x64-17 -StartupType Manual
+          Start-Service -Name postgresql-x64-17
+
+          $bin = Join-Path $env:PGROOT "bin"
+          $ready = $false
+          foreach ($attempt in 1..60) {
+            & "$bin\pg_isready.exe" -h 127.0.0.1 -p 5432
+            if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+            Start-Sleep -Seconds 1
+          }
+          if (-not $ready) { throw "PostgreSQL did not become ready" }
+
+          $statements = @(
+            "CREATE ROLE memory_vault LOGIN SUPERUSER PASSWORD 'memory_vault'",
+            "CREATE DATABASE memory_vault OWNER memory_vault",
+            "SHOW server_encoding"
+          )
+          foreach ($statement in $statements) {
+            & "$bin\psql.exe" -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -d postgres -c $statement
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Put the log file in the runner's temp folder
+        shell: pwsh
+        run: |
+          "LOG_FILE=$env:RUNNER_TEMP\memory-vault.jsonl" >> $env:GITHUB_ENV
+
+      - name: Install the package and the dev dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run the migrations
+        id: migrate
+        run: memory-vault migrate
+
+      - name: Show the status
+        run: memory-vault status
+
+      - name: Start the API, use it, stop it and start it again
+        shell: python
+        run: |
+          import json
+          import os
+          import signal
+          import socket
+          import subprocess
+          import sys
+          import threading
+          import time
+          import urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+
+          with socket.socket() as probe:
+              probe.bind(("127.0.0.1", 0))
+              port = probe.getsockname()[1]
+          env = {
+              **os.environ,
+              "API_HOST": "127.0.0.1",
+              "API_PORT": str(port),
+              "API_AUTH_ENABLED": "false",
+          }
+
+
+          def ask(path, timeout=60):
+              url = f"http://127.0.0.1:{port}/api{path}"
+              try:
+                  with urllib.request.urlopen(url, timeout=timeout) as answer:
+                      return answer.status, answer.read()
+              except OSError as error:
+                  return getattr(error, "code", None), str(error).encode()
+
+
+          class Server:
+              def __init__(self, title):
+                  self.title = title
+                  self.lines = []
+                  print(f"{title}: memory-vault api on port {port}", flush=True)
+                  # A process group of its own, so that Ctrl+Break reaches the
+                  # server and not this script.
+                  self.process = subprocess.Popen(
+                      ["memory-vault", "api"],
+                      env=env,
+                      stdout=subprocess.PIPE,
+                      stderr=subprocess.STDOUT,
+                      creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+                  )
+                  # Read all the time: a full pipe would stop the server.
+                  self.reader = threading.Thread(target=self._read, daemon=True)
+                  self.reader.start()
+
+              def _read(self):
+                  for line in self.process.stdout:
+                      self.lines.append(line)
+
+              def output(self):
+                  return b"".join(self.lines)
+
+              def fail(self, reason):
+                  raise SystemExit(f"{self.title}: {reason}")
+
+              def check_running(self):
+                  code = self.process.poll()
+                  if code is not None:
+                      self.fail(f"the server ended early, exit code {code}")
+
+              def wait_for_health(self):
+                  deadline = time.monotonic() + 90
+                  while time.monotonic() < deadline:
+                      self.check_running()
+                      if ask("/health", timeout=10)[0] == 200:
+                          print(f"{self.title}: health answered 200", flush=True)
+                          return
+                      time.sleep(0.5)
+                  self.fail("health did not answer 200 within 90 seconds")
+
+              def stop(self):
+                  self.check_running()
+                  deadline = time.monotonic() + 30
+                  self.process.send_signal(signal.CTRL_BREAK_EVENT)
+                  # The installed command runs Python as a child of its own. The
+                  # output closes only when both have ended.
+                  self.reader.join(30)
+                  if self.reader.is_alive():
+                      self.fail("Ctrl+Break did not stop the server within 30 seconds")
+                  self.process.wait(max(1, deadline - time.monotonic()))
+                  if b"Finished server process" not in self.output():
+                      self.fail("stopped without 'Finished server process' in the log")
+                  print(f"{self.title}: stopped by Ctrl+Break", flush=True)
+
+              def close(self):
+                  if self.process.poll() is None:
+                      tree = ["taskkill", "/F", "/T", "/PID", str(self.process.pid)]
+                      subprocess.run(tree, check=False)
+                  self.reader.join(10)
+                  print(f"----- output of the {self.title} -----", flush=True)
+                  sys.stdout.buffer.write(self.output())
+                  print(f"----- end of output of the {self.title} -----", flush=True)
+
+
+          first = Server("first start")
+          try:
+              first.wait_for_health()
+
+              status, body = ask("/spaces")
+              if status != 200 or "default" not in [s["name"] for s in json.loads(body)["spaces"]]:
+                  first.fail(f"/api/spaces answered {status}: {body!r}")
+
+              with ThreadPoolExecutor(max_workers=10) as pool:
+                  statuses = list(pool.map(lambda _: ask("/spaces")[0], range(10)))
+              print(f"ten requests at the same time: {statuses}", flush=True)
+              if statuses != [200] * 10:
+                  first.fail("not every one of the ten requests answered 200")
+
+              first.stop()
+          finally:
+              first.close()
+
+          second = Server("second start on the same port")
+          try:
+              second.wait_for_health()
+          finally:
+              second.close()
+
+      # Also after a failed start above, which still leaves the job red.
+      - name: Tests that need Windows or a running API
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
+        shell: python
+        run: |
+          import os
+          import subprocess
+          import sys
+          import xml.etree.ElementTree as ElementTree
+
+          errors = "tests/test_database_errors.py"
+          loop = "tests/test_windows_event_loop.py"
+          tests = [
+              f"{errors}::test_the_api_ends_with_one_error_line[password]",
+              f"{errors}::test_the_api_ends_with_one_error_line[database]",
+              f"{errors}::test_the_api_ends_with_one_error_line[unreachable]",
+              f"{errors}::test_the_api_still_says_why_its_port_cannot_be_used",
+              f"{errors}::test_a_running_api_answers_503_while_the_database_is_away",
+              f"{loop}::TestOnThisPlatform::test_it_selects_a_psycopg_compatible_loop_on_windows",
+          ]
+          report = os.path.join(os.environ["RUNNER_TEMP"], "windows-tests.xml")
+          code = subprocess.run(["pytest", "-v", "-rs", f"--junitxml={report}", *tests]).returncode
+
+          cases = list(ElementTree.parse(report).getroot().iter("testcase"))
+          passed = [
+              case
+              for case in cases
+              if not any(case.find(kind) is not None for kind in ("failure", "error", "skipped"))
+          ]
+          print(f"pytest exit code {code}; {len(passed)} of {len(cases)} passed, expected 6 of 6")
+          if code != 0 or len(cases) != len(tests) or len(passed) != len(tests):
+              sys.exit(1)
