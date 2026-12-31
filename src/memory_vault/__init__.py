@@ -28,11 +28,11 @@ def _use_selector_event_loop_on_windows() -> bool:
     directly rather than spawning anything. Both were confirmed on Windows
     rather than only by reading the source.
 
-    Set at import so every entry point inherits it — CLI, API and MCP server
-    alike — because the loop has to be chosen before anyone calls
-    ``asyncio.run``. It only ever touches Windows: on every other platform
-    this returns immediately, and ``WindowsSelectorEventLoopPolicy`` does not
-    even exist there.
+    Set at import so every entry point inherits it, because the loop has to be
+    chosen before anyone calls ``asyncio.run``; uvicorn chooses a loop itself,
+    so ``memory_vault.api.server`` also tells it not to. It only ever touches
+    Windows: on every other platform this returns immediately, and
+    ``WindowsSelectorEventLoopPolicy`` does not even exist there.
 
     Returns whether the policy was changed, which is what makes this testable
     on a non-Windows machine.

@@ -640,3 +640,23 @@ def test_the_api_is_started_without_websockets(monkeypatch):
     server.main()
 
     assert started["ws"] == "none"
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+def test_the_api_keeps_uvicorn_from_making_its_own_loop_on_windows(monkeypatch, platform):
+    """psycopg can't use the Proactor loop, which uvicorn would make on Windows."""
+    from memory_vault.api import server
+
+    started = {}
+    monkeypatch.setattr(server.uvicorn, "run", lambda *args, **kwargs: started.update(kwargs))
+    monkeypatch.setattr(sys, "platform", platform)
+
+    server.main()
+
+    assert started["ws"] == "none"
+    if platform == "win32":
+        assert started.get("loop") == "none"
+        config = server.uvicorn.Config(server.app, loop=started["loop"], log_config=None)
+        assert config.get_loop_factory() is None
+    else:
+        assert started.get("loop", "auto") == "auto"
