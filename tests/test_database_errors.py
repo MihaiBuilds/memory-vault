@@ -340,7 +340,9 @@ def test_the_api_still_says_why_its_port_cannot_be_used(tmp_path):
 
     # Uvicorn's own exit code for a start that failed.
     assert done.returncode == 3
-    assert "address already in use" in done.stderr.lower()
+    # Windows words this differently; the number is the system's own for "address in use".
+    reason = "10048" if sys.platform == "win32" else "address already in use"
+    assert reason in done.stderr.lower()
     assert "Cannot use the database" not in done.stderr
 
 
