@@ -18,10 +18,22 @@ that file, `git pull` does it for you. Then run `docker compose pull` and
 `docker compose up -d`. If you use the scheduler, run
 `docker compose --profile scheduler pull` and
 `docker compose --profile scheduler up -d` instead. If your MCP client runs the
-`memory-vault-mcp` image, change its tag to 1.9.0 too. No migration runs and
-nothing needs re-embedding. Without Docker, run `git pull`, then the install and
-spaCy model steps from the README again. If you come from a version older than
-1.8.2, also follow the upgrade notes of the versions in between below.
+`memory-vault-mcp` image, change its tag to 1.9.0 too. From 1.8.x, no migration
+runs and nothing needs re-embedding. Without Docker, run `git pull`, then the
+install and spaCy model steps from the README again. If you come from a version
+older than 1.8.2, also follow the upgrade notes of the versions in between below.
+
+If your `docker-compose.yml` is from before 1.8.0, the simplest way is to take
+the current file, in the same folder, and put your own changes back in. If you
+keep your file:
+
+- In the `db` service, change `"5432:5432"` to `"127.0.0.1:5432:5432"`. The old
+  line opens the database to your network, with the published default password.
+- It has only one `memory-vault` image tag to change.
+- To use the scheduler, copy the `x-db-env` block at the top and the `scheduler`
+  service from the current file. If you changed the database login, change it in
+  that block too.
+- Migration 010 runs once, on its own, when the app starts.
 
 Check "Changed" below if you set `EMBEDDING_MODEL` or
 `SENTENCE_TRANSFORMERS_HOME`, if you run without Docker on an Intel Mac, if your
