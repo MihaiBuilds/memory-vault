@@ -5,7 +5,27 @@ All notable changes to Memory Vault are documented here.
 The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.9.0] — 2027-01-02
+
+This release runs embeddings on onnxruntime instead of PyTorch, adds a
+`list_memories` MCP tool, refuses wrong input with clear errors and needs less
+memory for large texts and files. It adds no migration.
+
+Upgrading: we recommend it. In your `docker-compose.yml`, change both
+`memory-vault` image tags to 1.9.0 and keep your other settings; nothing else in
+that file changed since 1.8.2. If you cloned the repository and never changed
+that file, `git pull` does it for you. Then run `docker compose pull` and
+`docker compose up -d`. If you use the scheduler, run
+`docker compose --profile scheduler pull` and
+`docker compose --profile scheduler up -d` instead. If your MCP client runs the
+`memory-vault-mcp` image, change its tag to 1.9.0 too. No migration runs and
+nothing needs re-embedding. Without Docker, run `git pull`, then the install and
+spaCy model steps from the README again.
+
+Check "Changed" below if you set `EMBEDDING_MODEL` or
+`SENTENCE_TRANSFORMERS_HOME`, if you run without Docker on an Intel Mac, if your
+`llm_url` holds a login or a query string, if you import very large files again,
+or if your own scripts or clients call the API or the MCP tools.
 
 ### Added
 
@@ -27,8 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file upload that sends `space` twice or as a file, or a second `file` to
   `/api/ingest/file`, is refused. So is a chat model key with white space,
   control or non-ASCII characters, or longer than 4,096 characters.
-- Dependency updates: `fastapi` ≥0.168.3, `uvicorn` ≥0.58.0,
-  `python-multipart` ≥0.0.37, `psycopg-pool` ≥3.3.4.
+- Dependency updates: `fastapi` ≥0.168.5, `mcp` ≥2.4.1, `uvicorn` ≥0.58.0,
+  `python-multipart` ≥0.0.37, `psycopg` ≥3.3.11, `psycopg-pool` ≥3.3.4,
+  `python-dotenv` ≥1.2.5.
 - `POST /api/ingest/files` lists the files in upload order and judges each one
   by itself. A file that is already stored under the same name is counted in
   the new `files_unchanged` and has `stored: false`. Each file has its own
