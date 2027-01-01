@@ -392,10 +392,15 @@ async def execute_returning(
 async def fetch_all(
     sql: str,
     params: tuple | dict | None = None,
+    *,
+    timeout: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch all rows as a list of dicts."""
+    """Fetch all rows as a list of dicts.
+
+    `timeout` is how long to wait for a connection; None is the pool's own limit.
+    """
     pool = await get_pool()
-    async with pool.connection() as conn:
+    async with pool.connection(timeout=timeout) as conn:
         cur = await conn.execute(sql, params)
         return await cur.fetchall()  # type: ignore[return-value]
 

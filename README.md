@@ -794,7 +794,7 @@ Memory Vault extracts entities and relationships from every ingested chunk and s
 
 - **spaCy NER** — the small `en_core_web_sm` model (~15 MB, CPU-only) tags `PERSON`, `ORG`, and `PRODUCT` entities, mapped to **Person**, **Project**, and **Tool** respectively.
 - **Concept extraction** — multi-token noun phrases that appear at least twice within a chunk become **Concept** entities. No LLM, no API calls.
-- **Co-occurrence relationships** — any two entities found in the same chunk produce a `related_to` relationship. Edge weight grows with co-occurrence count across chunks.
+- **Co-occurrence relationships** — two entities found in the same part of a chunk produce a `related_to` relationship. A chunk of up to 10,000 characters is one part; a longer one is read in parts of at most 10,000, for up to 60 seconds, and gets at most 100,000 relationships. Edge weight grows with co-occurrence count across chunks.
 - **Per-space deduplication** — entities are deduplicated by `(lower(name), type, space)`, so the same entity stays one node within a space without merging across unrelated projects.
 
 The whole pipeline runs synchronously on ingest, on the same CPU that runs the embeddings — no extra services, no external API costs.

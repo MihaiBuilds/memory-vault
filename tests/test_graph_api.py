@@ -370,11 +370,11 @@ class TestExtractionOnIngest:
         """
         from memory_vault.services import ingestion
 
-        def broken_extract(text):
+        async def broken_extract(chunk_id, text):
             raise RuntimeError("simulated spaCy failure")
 
-        # Replace extract_entities where ingestion.py imported it.
-        monkeypatch.setattr(ingestion, "extract_entities", broken_extract)
+        # Replace the step of ingestion.py that runs the extractor.
+        monkeypatch.setattr(ingestion, "_find_names", broken_extract)
 
         r = await client.post(
             "/api/ingest/text",

@@ -200,7 +200,8 @@ Built without an LLM. Every chunk passes through spaCy at ingest time, and entit
 
 ### Relationships
 
-- **Co-occurrence** — any two entities found in the same chunk produce a `related_to` edge in the relationships table, with `chunk_id` recording which chunk produced it.
+- **Co-occurrence** — two entities found in the same part of a chunk produce a `related_to` edge in the relationships table, with `chunk_id` recording which chunk produced it. A chunk of up to 10,000 characters is one part.
+- **Long texts** — for finding names, a longer text is read in parts of at most 10,000 characters, one part at a time in the whole process, for up to 60 seconds of reading. A chunk gets at most 100,000 edges: the free ones are shared over the parts, and names that stand close together are paired first. All names are kept. The stored text and its vector are not split.
 - **Strength** — edge weight increments on every co-occurrence across chunks. Frequent co-occurrence → higher strength → larger edge in the visualization.
 
 ### Visualization
@@ -264,7 +265,7 @@ A valid token has its own request counter and every other request counts against
 
 ### Error handling
 
-Global exception handler returns generic 500 with no traceback. `psycopg.OperationalError` returns generic 503. Wrong input gets a 422 in FastAPI's form (400 for an upload): a NUL character or half a character, a text of only white space, an unknown field in search, chat or text ingestion, an upload field sent twice, a model key that can't go into a header, or a page offset or id that cannot be used. A 422 gives `loc`, `msg` and `type`; its `input` is always `null`.
+Global exception handler returns generic 500 with no traceback. `psycopg.OperationalError` returns generic 503, except a text with too many different words for the keyword index, which is a 422 that says so (a file with more than 100,000 headings, sections or messages is a 422 too). Wrong input gets a 422 in FastAPI's form (400 for an upload): a NUL character or half a character, a text of only white space, an unknown field in search, chat or text ingestion, an upload field sent twice, a model key that can't go into a header, or a page offset or id that cannot be used. A 422 gives `loc`, `msg` and `type`; its `input` is always `null`.
 
 At the default `LOG_LEVEL`, a fault is one line with the kind of error and its place, without the error's text (a failed database statement also logs its SQL template). Errors at start, while connecting and while loading the embedding model, and the lines of the web server and the database driver, keep their words, with secrets hidden. `LOG_LEVEL=DEBUG` adds the traceback. Traces go to the logs only, never into an answer. Lines are correlated by an `X-Request-ID` header that's emitted on every response. The access log keeps method, path and status, without the query string.
 

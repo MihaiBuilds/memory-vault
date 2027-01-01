@@ -44,7 +44,8 @@ def _add_request_id(_, __, event_dict: dict) -> dict:
 
 
 _PACKAGE = Path(__file__).parent
-_DATABASE_HELPERS = _PACKAGE / "models" / "db.py"
+# Code that runs what another part of ours asks for, so never the place of a fault.
+_HELPERS = frozenset({_PACKAGE / "models" / "db.py", _PACKAGE / "services" / "turns.py"})
 
 
 def describe_error(error: BaseException) -> str:
@@ -52,7 +53,7 @@ def describe_error(error: BaseException) -> str:
 
     For example `UndefinedTable (SQLSTATE 42P01) at services/chunks.py:77`. An
     error's own text can quote what a caller sent. The place is the last one in
-    our code outside the database helpers, which every query goes through.
+    our code outside the helpers for database queries and for work in turns.
     """
     described = type(error).__name__
     status = getattr(getattr(error, "response", None), "status_code", None)
@@ -69,7 +70,7 @@ def describe_error(error: BaseException) -> str:
         if Path(frame.filename).is_relative_to(_PACKAGE)
     ]
     if ours:
-        outside = [place for place in ours if place[0] != _DATABASE_HELPERS]
+        outside = [place for place in ours if place[0] not in _HELPERS]
         path, line = (outside or ours)[-1]
         described += f" at {path.relative_to(_PACKAGE).as_posix()}:{line}"
     return described
@@ -287,6 +288,12 @@ def configure_logging() -> None:
     stderr_handler.setFormatter(formatter)
     root.addHandler(stderr_handler)
 
+    # At every level, and before the log file is opened, which can end this
+    # function early: their lines hold the addresses that are called, and the
+    # model server's address comes from a caller.
+    for library in ("httpx", "httpcore"):
+        logging.getLogger(library).setLevel(logging.WARNING)
+
     if log_file is not None:
         try:
             file_handler = logging.handlers.TimedRotatingFileHandler(
@@ -312,7 +319,7 @@ def configure_logging() -> None:
 
     # Quiet noisy third-party loggers at INFO; respect LOG_LEVEL=DEBUG override.
     if level > logging.DEBUG:
-        for noisy in ("httpx", "httpcore", "urllib3", "asyncio"):
+        for noisy in ("urllib3", "asyncio"):
             logging.getLogger(noisy).setLevel(logging.WARNING)
 
 

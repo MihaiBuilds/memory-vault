@@ -9,6 +9,7 @@ names the field and never repeats the value.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 # The largest page offset the lists accept.
 MAX_OFFSET = 2_147_483_647
@@ -27,6 +28,11 @@ _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 
 # Everything but the printable ASCII characters other than the space.
 _NOT_VISIBLE_ASCII = re.compile(r"[^\x21-\x7e]")
+
+# The longest address of a model server.
+ADDRESS_MAX_LENGTH = 2_048
+# A login, a query or a fragment in an address, and what can pass for one.
+_ADDRESS_REFUSES = frozenset("@?#\\")
 
 TEXT_ONLY_WHITE_SPACE = "text must contain something other than white space."
 
@@ -49,6 +55,20 @@ def unsendable_key(field: str, value: object) -> str | None:
     """Refuse a key that can't go into a request header as it is."""
     if isinstance(value, str) and _NOT_VISIBLE_ASCII.search(value):
         return f"{field} must not contain white space, control characters or non-ASCII characters."
+    return None
+
+
+def unusable_address(field: str, value: object) -> str | None:
+    """Why `value` cannot be the address of a model server, or None.
+
+    The text is judged as it was sent, not as it would be read.
+    """
+    if not isinstance(value, str):
+        return None
+    if len(value) > ADDRESS_MAX_LENGTH:
+        return f"{field} must be at most {ADDRESS_MAX_LENGTH:,} characters."
+    if any(c in _ADDRESS_REFUSES or c.isspace() or unicodedata.category(c) == "Cc" for c in value):
+        return f"{field} must not contain @, ?, #, a backslash, white space or control characters."
     return None
 
 

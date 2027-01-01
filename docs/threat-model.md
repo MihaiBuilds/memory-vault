@@ -98,8 +98,8 @@ supplies. Memory Vault does not restrict where that points; see
 | SQL injection | All raw SQL uses `%s` parameter binding — no f-string substitution of user values. Pydantic validates every input at the API boundary; space names must match `^[a-z0-9][a-z0-9-]*$` |
 | Path traversal in static file serving | `_safe_static_path()` sanitises with `os.path.commonpath` and `os.path.realpath`, and rejects malformed input before composition |
 | XSS in the dashboard | React's default escaping; no `dangerouslySetInnerHTML`, no `eval`, no `new Function` anywhere in the web source |
-| Denial of service via oversized inputs | Search queries capped at 8,000 characters; chat messages at 32,000; ingested text at 1,000,000; file uploads stream to disk and abort at 25 MB. Request bodies are also limited per route (16 MB for JSON, 26 MB for one file, 101 MB for a batch of files), counted as they arrive when no length is declared. Requests need a valid token before the body is accepted |
-| Stack-trace leakage in error responses | A global exception handler returns a generic 500 with no traceback; `psycopg.OperationalError` returns a generic 503. A fault in an MCP call answers with a general sentence, not the error's own text. At the default `LOG_LEVEL` the log gets the kind of error and its place, without the error's text; `LOG_LEVEL=DEBUG` adds the traceback. Lines are correlated by `X-Request-ID` |
+| Denial of service via oversized inputs | Search queries capped at 8,000 characters; chat messages at 32,000; ingested text at 1,000,000; file uploads stream to disk and abort at 25 MB. A file with more than 100,000 headings, sections or messages is refused, and a chunk over 1,000,000 characters is cut. Names are read in parts of at most 10,000 characters, one part at a time, for at most 60 seconds per text or file chunk, with at most 100,000 links each. The total time of a large file and the number of long texts and large files that wait at once have **no limit**: someone with a token can still fill the memory or keep name reading busy. Request bodies are also limited per route (16 MB for JSON, 26 MB for one file, 101 MB for a batch of files), counted as they arrive when no length is declared. Requests need a valid token before the body is accepted |
+| Stack-trace leakage in error responses | A global exception handler returns a generic 500 with no traceback; `psycopg.OperationalError` returns a generic 503, except the keyword index's refusal of a text with too many different words, which is a 422 with a sentence of its own. A fault in an MCP call answers with a general sentence, not the error's own text. At the default `LOG_LEVEL` the log gets the kind of error and its place, without the error's text; `LOG_LEVEL=DEBUG` adds the traceback. Lines are correlated by `X-Request-ID` |
 | Credentials leaking via the diagnostic bundle | `memory-vault diagnose` redacts, in every file of the zip, bearer tokens, `mv_*` values, authorization headers, password/secret/api_key pairs, SQL `PASSWORD` values, some common kinds of key, addresses, and known sensitive environment variables. It does not add the computer's name and writes the home folder as `~`. This is a safety net, not a guarantee: read the bundle before sharing it |
 
 ---
@@ -231,6 +231,12 @@ product feature, not an oversight**: it is what lets you point Memory Vault at
 your own LM Studio, Ollama, or any OpenAI-compatible endpoint. Memory Vault
 deliberately does not allow-list that URL, because doing so would break the
 configurability that makes it useful.
+
+What the address may look like is limited. An `llm_url` that holds `@`, `?`,
+`#`, a backslash, white space or a control character, or is longer than 2,048
+characters, is refused with a 422. The address is not repeated in an error or
+in the log. In an error text that the model server sends, the address and its
+host and port are hidden, as the key is.
 
 The consequence is honest: on a deployment where an attacker can reach the API
 with a valid token, that request can be aimed at any address the container can

@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 
 from memory_vault import input_checks
+from memory_vault.adapters.base import FileRefused
 from memory_vault.api.deps import require_token
 from memory_vault.api.schemas import (
     IngestFileResult,
@@ -18,7 +19,13 @@ from memory_vault.api.schemas import (
     IngestTextRequest,
 )
 from memory_vault.models.db import database_unreachable
-from memory_vault.services.ingestion import IngestionJob, IngestionPipeline, ingest_text
+from memory_vault.services.ingestion import (
+    IngestionJob,
+    IngestionPipeline,
+    note,
+    store_text,
+    with_note,
+)
 from memory_vault.services.spaces import InvalidSpaceName, ensure_space
 
 logger = logging.getLogger(__name__)
@@ -89,6 +96,7 @@ def _file_result(job: IngestionJob, filename: str) -> IngestFileResult:
         stored=error is None and job.chunks_created > 0,
         chunks_created=job.chunks_created,
         error=error,
+        note=job.note,
     )
 
 
@@ -102,6 +110,11 @@ def _batch_message(results: list[IngestFileResult], chunks_created: int) -> str:
     if failed:
         message += f"; {failed} failed"
     return message
+
+
+def _not_storable(refusal: Exception) -> HTTPException:
+    """A text or file that cannot be stored as it is. Sending it again will not help."""
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(refusal))
 
 
 def _refused(detail: str) -> HTTPException:
@@ -166,12 +179,14 @@ async def ingest_text_endpoint(req: IngestTextRequest) -> IngestResponse:
     """Ingest a single text string as one chunk."""
     await _resolve_space_id(req.space)
     try:
-        chunk_id = await ingest_text(
+        chunk_id, partial = await store_text(
             text=req.text,
             space=req.space,
             source=req.source,
             speaker=req.speaker,
         )
+    except FileRefused as e:
+        raise _not_storable(e) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
@@ -179,7 +194,7 @@ async def ingest_text_endpoint(req: IngestTextRequest) -> IngestResponse:
         stored=True,
         chunk_id=chunk_id,
         chunks_created=1,
-        message="Text stored successfully.",
+        message=with_note("Text stored successfully.", note(partial=partial)),
     )
 
 
@@ -272,6 +287,9 @@ async def ingest_file_endpoint(
             # The same 503 as for every other request.
             raise job.error
 
+        if isinstance(job.error, FileRefused):
+            raise _not_storable(job.error)
+
         if stats.failed:
             # Adapter-level failure (bad file content, unsupported format) is
             # the user's bad input, not a server fault — return 400.
@@ -283,7 +301,7 @@ async def ingest_file_endpoint(
         return IngestResponse(
             stored=stats.chunks_created > 0,
             chunks_created=stats.chunks_created,
-            message=f"Ingested {stats.chunks_created} chunks from {filename}",
+            message=with_note(f"Ingested {stats.chunks_created} chunks from {filename}", job.note),
         )
 
     finally:

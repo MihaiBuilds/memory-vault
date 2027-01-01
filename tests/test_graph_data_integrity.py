@@ -129,15 +129,15 @@ class TestWritersWithOppositeEntityOrder:
         order."""
         from memory_vault.services import ingestion
 
-        def fake_extract(text: str):
+        async def fake_names(_chunk_id: str, text: str):
             tag = text.split()[0]
             names = [f"{tag[:4]}Person{i:02d}" for i in range(20)]
             if text.endswith("rev"):
                 names.reverse()
-            return [Entity(n, "Person", i * 30, i * 30 + 10) for i, n in enumerate(names)]
+            found = [Entity(n, "Person", i * 30, i * 30 + 10) for i, n in enumerate(names)]
+            return found, [], False
 
-        monkeypatch.setattr(ingestion, "extract_entities", fake_extract)
-        monkeypatch.setattr(ingestion, "extract_relationships", lambda e, t: [])
+        monkeypatch.setattr(ingestion, "_find_names", fake_names)
 
         with caplog.at_level(logging.ERROR):
             for round_no in range(5):

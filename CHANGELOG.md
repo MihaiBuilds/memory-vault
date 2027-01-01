@@ -63,9 +63,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for `python -m memory_vault.mcp`. The access log no longer shows the query
   string.
 - A 422 answer no longer repeats the values that were sent; `input` is `null`.
+- Names in a long text are read in parts of 10,000 characters, for up to 60
+  seconds. Links join names in the same part, at most 100,000 per text. The
+  answer says when only the first part was read.
+- A text with too many different words for the keyword index is refused with a
+  clear reason.
+- A memory that came over MCP or from a file and has no names is read for names
+  again when you send it again the same way.
+- A file with more than 100,000 headings, sections or messages is refused with a
+  clear reason. A part over 1,000,000 characters is stored as several memories;
+  if you stored such a file before, importing it again stores it a second time
+  from that part on.
+- `llm_url` can no longer hold a user name, a password, `?` or `#`: if you log in
+  to your model server that way, remove it from the address and use the API key
+  field, or a proxy that adds the login.
 
 ### Fixed
 
+- Large texts and files need less memory, and the app keeps answering while they
+  are stored.
+- When the database is down, requests that wait together get their 503 together.
 - An upload that ends before it is complete is refused with a clear error, and
   nothing of it is stored. Before, some of its files could be stored, or a file
   could land in the `default` space.

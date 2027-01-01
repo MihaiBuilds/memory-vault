@@ -96,7 +96,7 @@ class TokenLookup:
         return self.status is TokenStatus.VALID
 
 
-async def look_up_token(presented: str) -> TokenLookup:
+async def look_up_token(presented: str, timeout: float | None = None) -> TokenLookup:
     """Check a plaintext token against the `api_tokens` table.
 
     Extracted from `require_token` so the REST dependency and the MCP
@@ -119,6 +119,8 @@ async def look_up_token(presented: str) -> TokenLookup:
     that carries a token, before the body is read.
     Nothing is remembered between calls: a token revoked a moment ago is refused
     on the very next request.
+
+    `timeout` is how long to wait for a connection; None is the pool's own limit.
     """
     presented_hash = hash_token(presented)
 
@@ -129,6 +131,7 @@ async def look_up_token(presented: str) -> TokenLookup:
            FROM api_tokens
            WHERE token_hash = %s""",
         (presented_hash,),
+        timeout=timeout,
     )
 
     # The database matched on the hash; compare_digest confirms it in constant

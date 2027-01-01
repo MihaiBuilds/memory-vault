@@ -7,12 +7,16 @@ Sections over 500 words are further split by paragraphs.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from datetime import datetime
 
-from .base import RawChunk, SourceAdapter, _split_long_text
+from .base import PartCounter, RawChunk, SourceAdapter, _split_long_text, short_field
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)", re.MULTILINE)
-_HR_RE = re.compile(r"^\s*(?:---+|\*\*\*+|___+)\s*$", re.MULTILINE)
+# White space and a run of marks. It starts only where the white space starts,
+# so that a long run of it is looked at once.
+_RULE_MARKS_RE = re.compile(r"(?<!\s)\s*(?:---+|\*\*\*+|___+)")
+_SPACE_RE = re.compile(r"\s*")
 
 
 class MarkdownAdapter(SourceAdapter):
@@ -26,28 +30,33 @@ class MarkdownAdapter(SourceAdapter):
         if isinstance(raw_input, bytes):
             raw_input = raw_input.decode("utf-8", errors="replace")
 
-        sections = self._split_by_headings(raw_input)
         chunks: list[RawChunk] = []
         chunk_index = 0
+        counter = PartCounter()
 
-        for heading, level, body in sections:
+        for heading, level, body in self._split_by_headings(raw_input):
             body = body.strip()
             if not body:
+                if level:
+                    counter.add()  # a heading with nothing under it
                 continue
 
             base_meta = {
                 "source_file": source_path,
                 "source": "markdown",
-                "heading": heading,
+                "heading": short_field(heading),
                 "heading_level": level,
             }
 
             ts = _extract_date(heading)
 
+            sections = 0
             for sub in _split_on_hr(body):
                 sub = sub.strip()
                 if not sub:
                     continue
+                sections += 1
+                counter.add()
 
                 parts = _split_long_text(sub, max_words=500)
                 for part_text in parts:
@@ -62,34 +71,59 @@ class MarkdownAdapter(SourceAdapter):
                     )
                     chunk_index += 1
 
+            if heading and not sections:
+                counter.add()  # a heading with only rule lines under it
+
         return chunks
 
-    def _split_by_headings(self, text: str) -> list[tuple[str, int, str]]:
-        matches = list(_HEADING_RE.finditer(text))
+    def _split_by_headings(self, text: str) -> Iterator[tuple[str, int, str]]:
+        """(heading, level, body) for each section, one at a time."""
+        matches = _HEADING_RE.finditer(text)
+        current = next(matches, None)
 
-        if not matches:
-            return [("", 0, text)]
+        if current is None:
+            yield "", 0, text
+            return
 
-        sections: list[tuple[str, int, str]] = []
-
-        pre = text[: matches[0].start()].strip()
+        pre = text[: current.start()].strip()
         if pre:
-            sections.append(("", 0, pre))
+            yield "", 0, pre
 
-        for i, m in enumerate(matches):
-            level = len(m.group(1))
-            heading = m.group(2).strip()
-            start = m.end()
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-            body = text[start:end].strip()
-            sections.append((heading, level, body))
-
-        return sections
+        while current is not None:
+            following = next(matches, None)
+            end = following.start() if following else len(text)
+            level = len(current.group(1))
+            heading = current.group(2).strip()
+            yield heading, level, text[current.end() : end].strip()
+            current = following
 
 
-def _split_on_hr(text: str) -> list[str]:
-    parts = _HR_RE.split(text)
-    return [p for p in parts if p.strip()]
+def _split_on_hr(text: str) -> Iterator[str]:
+    """The text between the rule lines, one part at a time.
+
+    A rule line is three or more of one mark, alone on its line. The white space
+    around it belongs to the rule. The time grows with the length of the text.
+    """
+    done = 0  # where the last rule ended
+    for marks in _RULE_MARKS_RE.finditer(text):
+        first_mark = _SPACE_RE.match(text, marks.start()).end()
+        # The rule begins at the first line start in the white space before it.
+        begin = max(marks.start(), done)
+        if begin and text[begin - 1] != "\n":
+            begin = text.find("\n", begin, first_mark) + 1
+            if not begin:
+                continue
+        # And it ends at the last line end in the white space after it.
+        space_end = _SPACE_RE.match(text, marks.end()).end()
+        if space_end == len(text):
+            end = space_end
+        else:
+            end = text.rfind("\n", marks.end(), space_end)
+            if end < 0:
+                continue
+        yield text[done:begin]
+        done = end
+    yield text[done:]
 
 
 def _extract_date(heading: str) -> datetime | None:

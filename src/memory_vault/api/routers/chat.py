@@ -43,6 +43,7 @@ from memory_vault.api.schemas import (
     ChatResponse,
     ChatSource,
 )
+from memory_vault.logging_config import describe_error
 from memory_vault.services.search import SearchResult, hybrid_search, resolve_space_names
 
 logger = logging.getLogger(__name__)
@@ -323,6 +324,26 @@ def _resolve_llm_base(llm_url: str) -> str:
     return m.group(1) if m else "http://localhost:1234"
 
 
+def _address_parts(llm_base: str) -> tuple[str, str]:
+    """The address as it is hidden in the model server's words: whole, and host:port."""
+    return llm_base, llm_base.partition("://")[2]
+
+
+def _failed_call(error: Exception) -> str:
+    """Log a failed model call, and return what the caller is told about it.
+
+    Neither holds the error's words or a traceback, also with `LOG_LEVEL=DEBUG`:
+    both can repeat the address.
+    """
+    logger.error("LLM call failed: %s", describe_error(error))
+    if isinstance(error, httpx.HTTPStatusError):
+        return (
+            f"LLM error: {error.response.status_code} from the LLM server. "
+            "Check the LLM server logs for details."
+        )
+    return "LLM error. Check server logs."
+
+
 async def _detect_model(
     llm_base: str,
     headers: dict[str, str],
@@ -336,7 +357,11 @@ async def _detect_model(
             if resp.status_code == 200:
                 models = resp.json().get("data", [])
                 if models:
-                    return models[0].get("id", "default")
+                    # Only a text is a name. Anything else would end up in a
+                    # validation error, which writes the value out.
+                    name = models[0].get("id")
+                    if isinstance(name, str) and name:
+                        return name
     except Exception:
         # Network/parse failure when probing /v1/models — fall back to "default".
         pass
@@ -376,6 +401,11 @@ def _to_sources(results: list[SearchResult]) -> list[ChatSource]:
         )
         for r in results
     ]
+
+
+_CANNOT_CONNECT = (
+    "Cannot connect to local LLM. Make sure LM Studio is running and a model is loaded."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -497,10 +527,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
                 query_time_ms=query_ms,
                 llm_time_ms=0,
                 status="error",
-                message=(
-                    f"Cannot connect to local LLM at {llm_base}. "
-                    "Make sure LM Studio is running and a model is loaded."
-                ),
+                message=_CANNOT_CONNECT,
                 unknown_spaces=unknown,
             )
         except Exception as e:
@@ -511,7 +538,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
                 query_time_ms=query_ms,
                 llm_time_ms=0,
                 status="error",
-                message=f"LLM error: {e}",
+                message=_failed_call(e),
                 unknown_spaces=unknown,
             )
 
@@ -572,40 +599,22 @@ def _readings(text: str, start: int) -> list[tuple[str, int]]:
     return readings
 
 
-def _starred(text: str, llm_api_key: str | None) -> str:
+def _starred(text: str, llm_api_key: str | None, address: tuple[str, ...] = ()) -> str:
     """The start of `text`, with every stretch that reads as the key shown as ***.
 
-    Each character of the key may be written as it is or in one of the other ways
-    above, in any mixture. A set of places in the key is held as the bits of one
-    int, so the work grows with the length of the text read and only slowly with
-    the length of the key.
+    A stretch that reads as part of `address` is hidden the same way, in any
+    letter case.
     """
-    if not llm_api_key:
+    secrets_ = [(llm_api_key, False)] if llm_api_key else []
+    secrets_ += [(part, True) for part in address if part]
+    if not secrets_:
         return text[:_MODEL_WORDS_READ]
-    size = len(llm_api_key)
-    read = text[: _MODEL_WORDS_READ + _LONGEST_WRITING * size]
+    longest = max(len(secret) for secret, _ in secrets_)
+    read = text[: _MODEL_WORDS_READ + _LONGEST_WRITING * longest]
     readings = [_readings(read, start) for start in range(len(read))]
-    places: dict[str, int] = {}
-    for place, char in enumerate(llm_api_key):
-        places[char] = places.get(char, 0) | 1 << place
-
-    # before[i] has bit k when the first k characters of the key end at i.
-    before = [0] * (len(read) + 1)
-    for start, found in enumerate(readings):
-        if start < _MODEL_WORDS_READ:
-            before[start] |= 1
-        for char, length in found:
-            before[start + length] |= (before[start] & places.get(char, 0)) << 1
-
-    # after[i] has bit k when the key from its character k on can be read from i.
-    after = [1 << size] * (len(read) + 1)
     covered = bytearray(len(read))
-    for start in reversed(range(len(read))):
-        for char, length in readings[start]:
-            onwards = places.get(char, 0) & (after[start + length] >> 1)
-            after[start] |= onwards
-            if before[start] & onwards:
-                covered[start : start + length] = b"\x01" * length
+    for secret, any_case in secrets_:
+        _cover(covered, readings, secret, any_case)
     return "".join(
         "***" if hidden else "".join(char for char, _ in run)
         for hidden, run in groupby(
@@ -615,12 +624,50 @@ def _starred(text: str, llm_api_key: str | None) -> str:
     )
 
 
-def _model_error(error: object, llm_api_key: str | None) -> _ModelError:
+def _cover(
+    covered: bytearray,
+    readings: list[list[tuple[str, int]]],
+    secret: str,
+    any_case: bool,
+) -> None:
+    """Mark in `covered` every stretch that reads as `secret`.
+
+    Each character of it may be written as it is or in one of the other ways
+    above, in any mixture. A set of places in it is held as the bits of one int,
+    so the work grows with the length of the text read and only slowly with the
+    length of the secret.
+    """
+    fold = str.lower if any_case else str
+    size = len(secret)
+    places: dict[str, int] = {}
+    for place, char in enumerate(secret):
+        places[fold(char)] = places.get(fold(char), 0) | 1 << place
+
+    # before[i] has bit k when the first k characters of the secret end at i.
+    before = [0] * (len(readings) + 1)
+    for start, found in enumerate(readings):
+        if start < _MODEL_WORDS_READ:
+            before[start] |= 1
+        for char, length in found:
+            before[start + length] |= (before[start] & places.get(fold(char), 0)) << 1
+
+    # after[i] has bit k when the secret from its character k on can be read from i.
+    after = [1 << size] * (len(readings) + 1)
+    for start in reversed(range(len(readings))):
+        for char, length in readings[start]:
+            onwards = places.get(fold(char), 0) & (after[start + length] >> 1)
+            after[start] |= onwards
+            if before[start] & onwards:
+                covered[start : start + length] = b"\x01" * length
+
+
+def _model_error(error: object, llm_api_key: str | None, llm_base: str = "") -> _ModelError:
     """The model server's `error`, as the text the chat shows."""
     words = error.get("message") if isinstance(error, dict) else error
     if not isinstance(words, str) or not words.strip():
         return _ModelError("The model reported an error.")
-    shown = _starred(words, llm_api_key)[:_MODEL_WORDS_SHOWN]
+    address = _address_parts(llm_base) if llm_base else ()
+    shown = _starred(words, llm_api_key, address)[:_MODEL_WORDS_SHOWN]
     return _ModelError(f"The model reported an error: {shown}")
 
 
@@ -641,6 +688,7 @@ async def _stream_openai_compat(
     *,
     llm_api_key: str | None = None,
     reasoning: list[bool] | None = None,
+    llm_base: str = "",
 ) -> AsyncGenerator[str, None]:
     """Yield text deltas from an OpenAI-compatible streaming response.
 
@@ -665,7 +713,7 @@ async def _stream_openai_compat(
             except json.JSONDecodeError:
                 continue
             if obj.get("error"):
-                raise _model_error(obj["error"], llm_api_key)
+                raise _model_error(obj["error"], llm_api_key, llm_base)
             choices = obj.get("choices") or []
             if not choices:
                 continue
@@ -724,6 +772,7 @@ async def _stream_native_lmstudio(
     *,
     llm_api_key: str | None = None,
     reasoning: list[bool] | None = None,
+    llm_base: str = "",
 ) -> AsyncGenerator[str, None]:
     """Stream from LM Studio native /api/v1/chat. With reasoning='off' there
     is no <think> output to filter, so we just forward content deltas.
@@ -749,7 +798,7 @@ async def _stream_native_lmstudio(
             # deltas carry text in "delta" or "content". An "error" event is
             # still followed by "chat.end".
             if obj.get("type") == "error":
-                raise _model_error(obj.get("error"), llm_api_key)
+                raise _model_error(obj.get("error"), llm_api_key, llm_base)
             if obj.get("type") == "reasoning.delta":
                 if reasoning is not None and (obj.get("content") or obj.get("delta")):
                     reasoning.append(True)
@@ -825,6 +874,7 @@ async def chat_stream(req: ChatRequest):
                             native_payload,
                             llm_api_key=req.llm_api_key,
                             reasoning=reasoning,
+                            llm_base=llm_base,
                         ):
                             answered = answered or bool(str(piece).strip())
                             yield _sse({"type": "delta", "text": piece})
@@ -854,6 +904,7 @@ async def chat_stream(req: ChatRequest):
                             openai_payload,
                             llm_api_key=req.llm_api_key,
                             reasoning=reasoning,
+                            llm_base=llm_base,
                         ):
                             answered = answered or bool(str(piece).strip())
                             yield _sse({"type": "delta", "text": piece})
@@ -874,33 +925,9 @@ async def chat_stream(req: ChatRequest):
             except _ModelError as e:
                 yield _sse({"type": "error", "message": str(e)})
             except httpx.ConnectError:
-                yield _sse(
-                    {
-                        "type": "error",
-                        "message": (
-                            f"Cannot connect to local LLM at {llm_base}. "
-                            "Make sure LM Studio is running and a model is loaded."
-                        ),
-                    }
-                )
-            except httpx.HTTPStatusError as e:
-                # Name the status and endpoint. The generic message used to send
-                # users to the container logs for a cause the response already
-                # carried — the #245 reporter had to read LM Studio's own log to
-                # find out which parameter was refused.
-                logger.exception("LLM call failed during stream")
-                yield _sse(
-                    {
-                        "type": "error",
-                        "message": (
-                            f"LLM error: {e.response.status_code} from "
-                            f"{e.request.url}. Check the LLM server logs for details."
-                        ),
-                    }
-                )
-            except Exception:
-                logger.exception("LLM call failed during stream")
-                yield _sse({"type": "error", "message": "LLM error. Check server logs."})
+                yield _sse({"type": "error", "message": _CANNOT_CONNECT})
+            except Exception as e:
+                yield _sse({"type": "error", "message": _failed_call(e)})
 
         except Exception:
             logger.exception("Chat stream failed")

@@ -120,6 +120,10 @@ async def _lock_existing_entities(conn, space_id: int, ordered: list[Entity]) ->
 # Tries in all for one graph write that ends in a deadlock (see the lock order).
 MAX_TRIES = 3
 
+# A name of more bytes than this may not fit into the index on names, which holds
+# about 2,700. Such a name gets a savepoint, so that it cannot undo the others.
+_SURELY_FITS_BYTES = 1_000
+
 
 async def _backoff(attempt: int) -> None:
     """Wait a moment before the next try, so the two sessions do not meet again."""
@@ -168,6 +172,18 @@ async def write_graph_for_chunk(
                 MAX_TRIES,
             )
             await _backoff(attempt)
+
+
+async def _upsert_entity(conn, space_id: int, ent: Entity) -> str:
+    cur = await conn.execute(
+        """INSERT INTO entities (name, type, space_id)
+           VALUES (%s, %s, %s)
+           ON CONFLICT (lower(name), type, space_id)
+           DO UPDATE SET name = entities.name
+           RETURNING id""",
+        (ent.name, ent.type, space_id),
+    )
+    return (await cur.fetchone())["id"]
 
 
 async def _write_once(
@@ -242,17 +258,24 @@ async def _write_once(
                 #     the first one in the text is stored. The update sets the
                 #     name to its own value, to lock the row and return its id.
                 entity_ids: dict[tuple[str, str], str] = {}
+                too_long: set[tuple[str, str]] = set()
                 for ent in ordered:
-                    cur = await conn.execute(
-                        """INSERT INTO entities (name, type, space_id)
-                           VALUES (%s, %s, %s)
-                           ON CONFLICT (lower(name), type, space_id)
-                           DO UPDATE SET name = entities.name
-                           RETURNING id""",
-                        (ent.name, ent.type, space_id),
-                    )
-                    row = await cur.fetchone()
-                    entity_ids[(ent.name.lower(), ent.type)] = row["id"]
+                    key = (ent.name.lower(), ent.type)
+                    if key in too_long:
+                        continue
+                    if len(ent.name.encode()) <= _SURELY_FITS_BYTES:
+                        entity_ids[key] = await _upsert_entity(conn, space_id, ent)
+                        continue
+                    try:
+                        async with conn.transaction():
+                            entity_ids[key] = await _upsert_entity(conn, space_id, ent)
+                    except psycopg.errors.ProgramLimitExceeded:
+                        too_long.add(key)
+                        logger.info(
+                            "A name in chunk %s is too long for the index and is left out",
+                            chunk_id,
+                        )
+                entities = [e for e in entities if (e.name.lower(), e.type) not in too_long]
 
                 # 2. One entity_mentions row per extracted entity occurrence.
                 for ent in entities:
