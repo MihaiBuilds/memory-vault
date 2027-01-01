@@ -20,7 +20,8 @@ that file, `git pull` does it for you. Then run `docker compose pull` and
 `docker compose --profile scheduler up -d` instead. If your MCP client runs the
 `memory-vault-mcp` image, change its tag to 1.9.0 too. No migration runs and
 nothing needs re-embedding. Without Docker, run `git pull`, then the install and
-spaCy model steps from the README again.
+spaCy model steps from the README again. If you come from a version older than
+1.8.2, also follow the upgrade notes of the versions in between below.
 
 Check "Changed" below if you set `EMBEDDING_MODEL` or
 `SENTENCE_TRANSFORMERS_HOME`, if you run without Docker on an Intel Mac, if your
@@ -172,6 +173,13 @@ or if your own scripts or clients call the API or the MCP tools.
   that file's temporary copy behind.
 - `memory-vault api` starts on Windows without Docker. Before, it ended with an
   error about the database settings, even when they were right.
+
+### Contributors
+
+- [@git-pharos] — the `list_memories` tool (#304, #310), the fixes #338, #339,
+  #340 and #348, and reported the Windows start problem that #361 fixes
+- [@zeroSteiner] (Spencer McIntyre) — embeddings on onnxruntime (#337) and
+  spaCy loading on first use (#334)
 
 ## [1.8.2] — 2026-12-24
 
@@ -1369,3 +1377,4 @@ assistants and the apps you build on top of them.
 [@gatesl]: https://github.com/gatesl
 [@skorten]: https://github.com/skorten
 [@ghawley365]: https://github.com/ghawley365
+[@zeroSteiner]: https://github.com/zeroSteiner
