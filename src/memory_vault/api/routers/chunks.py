@@ -20,6 +20,7 @@ from memory_vault.api.schemas import (
 )
 from memory_vault.models.db import execute_query, fetch_one
 from memory_vault.services.chunks import list_chunk_rows, parse_metadata
+from memory_vault.services.ingestion import note, with_note
 from memory_vault.services.spaces import ChunkNotFound, DuplicateInSpace, SpaceNotFound, move_chunk
 
 router = APIRouter(prefix="/api", tags=["chunks"], dependencies=[Depends(require_token)])
@@ -152,9 +153,10 @@ async def move_chunk_endpoint(chunk_id: UUID, req: ChunkMoveRequest) -> ChunkMov
     except DuplicateInSpace as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
 
+    added = note(partial=result.pop("partial", False))
     message = (
         f"Memory moved from '{result['from_space']}' to '{result['to_space']}'."
         if result["moved"]
         else f"Memory is already in '{result['to_space']}'."
     )
-    return ChunkMoveResponse(success=True, message=message, **result)
+    return ChunkMoveResponse(success=True, message=with_note(message, added), **result)

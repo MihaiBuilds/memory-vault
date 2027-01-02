@@ -284,6 +284,10 @@ class IngestFileResult(BaseModel):
         default=None,
         description="Why this file was not ingested. Null when it was, or when it was stored before.",
     )
+    note: str | None = Field(
+        default=None,
+        description="Something to know about how this file was read for names. Usually null.",
+    )
 
 
 class IngestFilesResponse(BaseModel):
@@ -473,6 +477,12 @@ class ChatRequest(_KnownFieldsOnly):
         ):
             return value
         _refuse(input_checks.half_a_character(info.field_name, value))
+        return value
+
+    @field_validator("llm_url", mode="before")
+    @classmethod
+    def _usable(cls, value):
+        _refuse(input_checks.unusable_address("llm_url", value))
         return value
 
     @field_validator("llm_api_key")

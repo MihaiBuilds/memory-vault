@@ -5,7 +5,40 @@ All notable changes to Memory Vault are documented here.
 The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.9.0] — 2027-01-02
+
+This release runs embeddings on onnxruntime instead of PyTorch, adds a
+`list_memories` MCP tool, refuses wrong input with clear errors and needs less
+memory for large texts and files. It adds no migration.
+
+Upgrading: we recommend it. In your `docker-compose.yml`, change both
+`memory-vault` image tags to 1.9.0 and keep your other settings; nothing else in
+that file changed since 1.8.2. If you cloned the repository and never changed
+that file, `git pull` does it for you. Then run `docker compose pull` and
+`docker compose up -d`. If you use the scheduler, run
+`docker compose --profile scheduler pull` and
+`docker compose --profile scheduler up -d` instead. If your MCP client runs the
+`memory-vault-mcp` image, change its tag to 1.9.0 too. From 1.8.x, no migration
+runs and nothing needs re-embedding. Without Docker, run `git pull`, then the
+install and spaCy model steps from the README again. If you come from a version
+older than 1.8.2, also follow the upgrade notes of the versions in between below.
+
+If your `docker-compose.yml` is from before 1.8.0, the simplest way is to take
+the current file, in the same folder, and put your own changes back in. If you
+keep your file:
+
+- In the `db` service, change `"5432:5432"` to `"127.0.0.1:5432:5432"`. The old
+  line opens the database to your network, with the published default password.
+- It has only one `memory-vault` image tag to change.
+- To use the scheduler, copy the `x-db-env` block at the top and the `scheduler`
+  service from the current file. If you changed the database login, change it in
+  that block too.
+- Migration 010 runs once, on its own, when the app starts.
+
+Check "Changed" below if you set `EMBEDDING_MODEL` or
+`SENTENCE_TRANSFORMERS_HOME`, if you run without Docker on an Intel Mac, if your
+`llm_url` holds a login or a query string, if you import very large files again,
+or if your own scripts or clients call the API or the MCP tools.
 
 ### Added
 
@@ -27,8 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file upload that sends `space` twice or as a file, or a second `file` to
   `/api/ingest/file`, is refused. So is a chat model key with white space,
   control or non-ASCII characters, or longer than 4,096 characters.
-- Dependency updates: `fastapi` ≥0.168.3, `uvicorn` ≥0.58.0,
-  `python-multipart` ≥0.0.37, `psycopg-pool` ≥3.3.4.
+- Dependency updates: `fastapi` ≥0.168.5, `mcp` ≥2.4.1, `uvicorn` ≥0.58.0,
+  `python-multipart` ≥0.0.37, `psycopg` ≥3.3.11, `psycopg-pool` ≥3.3.4,
+  `python-dotenv` ≥1.2.5.
 - `POST /api/ingest/files` lists the files in upload order and judges each one
   by itself. A file that is already stored under the same name is counted in
   the new `files_unchanged` and has `stored: false`. Each file has its own
@@ -63,9 +97,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for `python -m memory_vault.mcp`. The access log no longer shows the query
   string.
 - A 422 answer no longer repeats the values that were sent; `input` is `null`.
+- Names in a long text are read in parts of 10,000 characters, for up to 60
+  seconds. Links join names in the same part, at most 100,000 per text. The
+  answer says when only the first part was read.
+- A text with too many different words for the keyword index is refused with a
+  clear reason.
+- A memory that came over MCP or from a file and has no names is read for names
+  again when you send it again the same way.
+- A file with more than 100,000 headings, sections or messages is refused with a
+  clear reason. A part over 1,000,000 characters is stored as several memories;
+  if you stored such a file before, importing it again stores it a second time
+  from that part on.
+- `llm_url` can no longer hold a user name, a password, `?` or `#`: if you log in
+  to your model server that way, remove it from the address and use the API key
+  field, or a proxy that adds the login.
 
 ### Fixed
 
+- Large texts and files need less memory, and the app keeps answering while they
+  are stored.
+- When the database is down, requests that wait together get their 503 together.
 - An upload that ends before it is complete is refused with a clear error, and
   nothing of it is stored. Before, some of its files could be stored, or a file
   could land in the `default` space.
@@ -134,6 +185,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that file's temporary copy behind.
 - `memory-vault api` starts on Windows without Docker. Before, it ended with an
   error about the database settings, even when they were right.
+
+### Contributors
+
+- [@git-pharos] — the `list_memories` tool (#304, #310), the fixes #338, #339,
+  #340 and #348, and reported the Windows start problem that #361 fixes
+- [@zeroSteiner] (Spencer McIntyre) — embeddings on onnxruntime (#337) and
+  spaCy loading on first use (#334)
 
 ## [1.8.2] — 2026-12-24
 
@@ -1331,3 +1389,4 @@ assistants and the apps you build on top of them.
 [@gatesl]: https://github.com/gatesl
 [@skorten]: https://github.com/skorten
 [@ghawley365]: https://github.com/ghawley365
+[@zeroSteiner]: https://github.com/zeroSteiner

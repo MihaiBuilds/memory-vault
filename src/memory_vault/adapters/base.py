@@ -8,9 +8,68 @@ into a list of RawChunks ready for embedding and storage.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
+
+# The most headings, sections or messages one file may have.
+MAX_PARTS = 100_000
+# The most characters one chunk may have.
+MAX_CHUNK_CHARS = 1_000_000
+# The most characters of a heading, title, id or sender that are stored.
+MAX_FIELD_CHARS = 1_000
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s")
+
+
+class FileRefused(ValueError):
+    """A file or text that cannot be stored as it is. The message says why."""
+
+
+class PartCounter:
+    """Counts the parts of one file while it is read, and refuses one too many."""
+
+    def __init__(self) -> None:
+        self.parts = 0
+
+    def add(self, parts: int = 1) -> None:
+        self.parts += parts
+        if self.parts > MAX_PARTS:
+            raise FileRefused("This file has too many parts. Split it into smaller files.")
+
+
+def short_field(value):
+    """A heading, title, id or sender, cut to the length that is stored."""
+    if isinstance(value, str):
+        return value[:MAX_FIELD_CHARS]
+    if isinstance(value, dict | list):
+        written = json.dumps(value)
+        if len(written) > MAX_FIELD_CHARS:
+            return written[:MAX_FIELD_CHARS]
+    return value
+
+
+def _cut_to_size(text: str) -> Iterator[str]:
+    """`text` as pieces of at most MAX_CHUNK_CHARS that together are all of it.
+
+    A piece ends at a line, sentence or word end where its later half has one.
+    """
+    start = 0
+    while len(text) - start > MAX_CHUNK_CHARS:
+        stop = start + MAX_CHUNK_CHARS
+        half = start + MAX_CHUNK_CHARS // 2
+        end = text.rfind("\n", half, stop) + 1
+        if not end:
+            for sentence in _SENTENCE_END.finditer(text, half, stop):
+                end = sentence.end()
+            end = end or text.rfind(" ", half, stop) + 1
+        end = end or stop
+        yield text[start:end]
+        start = end
+    yield text[start:]
 
 
 @dataclass
@@ -52,7 +111,20 @@ def _split_long_text(
     max_words: int = 500,
     min_words: int = 100,
 ) -> list[str]:
-    """Split text exceeding max_words into smaller pieces by paragraphs."""
+    """Split text exceeding max_words into smaller pieces by paragraphs.
+
+    No piece is longer than MAX_CHUNK_CHARS, whatever its number of words, and
+    a piece of only white space is left out.
+    """
+    return [
+        piece
+        for part in _split_by_paragraphs(text, max_words)
+        for piece in _cut_to_size(part)
+        if piece.strip()
+    ]
+
+
+def _split_by_paragraphs(text: str, max_words: int) -> list[str]:
     if _word_count(text) <= max_words:
         return [text]
 

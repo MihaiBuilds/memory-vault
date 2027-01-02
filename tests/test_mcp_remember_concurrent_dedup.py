@@ -51,19 +51,16 @@ async def test_concurrent_remember_stores_one_chunk(monkeypatch):
     # Deterministic interleaving: neither call proceeds to its write until both
     # have passed the point where the duplicate check used to happen.
     barrier = asyncio.Barrier(2)
-    real_to_thread = asyncio.to_thread
+    real_run_in_turn = server.run_in_turn
 
-    async def gated_to_thread(fn, *args, **kwargs):
-        result = await real_to_thread(fn, *args, **kwargs)
-        # Gate only the embed call inside `remember`, and only once per caller.
-        # Graph extraction also runs through `to_thread` on the same text, but
-        # only the winning caller reaches it — waiting there would block on a
-        # partner that already returned.
-        if fn is server.embed:
-            await barrier.wait()
+    async def gated_run_in_turn(kind, fn, *args):
+        result = await real_run_in_turn(kind, fn, *args)
+        # Gate only the embed call inside `remember`, once per caller. The turn
+        # is given back before this wait, so the other caller can embed too.
+        await barrier.wait()
         return result
 
-    monkeypatch.setattr(server.asyncio, "to_thread", gated_to_thread)
+    monkeypatch.setattr(server, "run_in_turn", gated_run_in_turn)
 
     # Bounded so a barrier that never releases fails the test instead of
     # hanging the suite.

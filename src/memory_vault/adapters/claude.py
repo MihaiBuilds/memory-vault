@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from .base import RawChunk, SourceAdapter, _split_long_text
+from .base import PartCounter, RawChunk, SourceAdapter, _split_long_text, short_field
 
 _SPEAKER_MAP = {
     "human": "human",
@@ -34,19 +34,24 @@ class ClaudeJsonAdapter(SourceAdapter):
 
         chunks: list[RawChunk] = []
         global_index = 0
+        counter = PartCounter()
 
         for conv in conversations:
-            conv_id = conv.get("uuid", "")
-            conv_title = conv.get("name", "")
+            conv_id = short_field(conv.get("uuid", ""))
+            conv_title = short_field(conv.get("name", ""))
             conv_created = _parse_ts(conv.get("created_at"))
+            messages = conv.get("chat_messages", [])
+            if not messages:
+                counter.add()
 
-            for msg_idx, msg in enumerate(conv.get("chat_messages", [])):
+            for msg_idx, msg in enumerate(messages):
+                counter.add()
                 text = (msg.get("text") or "").strip()
                 if not text:
                     continue
 
                 sender = msg.get("sender", "unknown")
-                speaker = _SPEAKER_MAP.get(sender, sender)
+                speaker = short_field(_SPEAKER_MAP.get(sender, sender))
                 msg_ts = _parse_ts(msg.get("created_at"))
 
                 base_meta = {

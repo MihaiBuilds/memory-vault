@@ -20,7 +20,6 @@ Resources:
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import decimal
 import hashlib
@@ -73,7 +72,13 @@ from memory_vault.models.db import (  # noqa: E402
 )
 from memory_vault.services.chunks import list_chunk_rows, parse_metadata  # noqa: E402
 from memory_vault.services.embedding import MODEL_NAME, embed  # noqa: E402
-from memory_vault.services.ingestion import _run_extraction  # noqa: E402
+from memory_vault.services.ingestion import (  # noqa: E402
+    FileRefused,
+    _run_extraction,
+    note,
+    refusing_too_many_words,
+    with_note,
+)
 from memory_vault.services.maintenance import (  # noqa: E402
     DEFAULT_PURGE_AGE_DAYS,
     count_matching_forgotten,
@@ -90,6 +95,7 @@ from memory_vault.services.spaces import (  # noqa: E402
     SpaceNotFound,
     move_chunk,
 )
+from memory_vault.services.turns import run_in_turn  # noqa: E402
 
 install_record_rules()
 logging.basicConfig(
@@ -586,7 +592,7 @@ async def remember(
     space_id = space_row["id"]
 
     # Embed
-    embedding = await asyncio.to_thread(embed, text)
+    embedding = await run_in_turn("embedding", embed, text)
     content_hash = hashlib.sha256(text.encode()).hexdigest()
 
     # Classify
@@ -600,34 +606,58 @@ async def remember(
     # no duplicate and both stored the memory (#111); the unique index from
     # migration 004 plus ON CONFLICT closes it. RETURNING yields no row when
     # the conflict fires, which is how the duplicate case is recognised.
-    inserted = await execute_returning(
-        """INSERT INTO chunks
-               (id, space_id, chunk_index, speaker, content, embedding,
-                source, importance, metadata)
-           VALUES (%s, %s, 0, %s, %s, %s::vector, %s, %s, %s::jsonb)
-           ON CONFLICT (space_id, (metadata->>'content_hash'))
-               WHERE metadata->>'content_hash' IS NOT NULL
-                 AND metadata->>'source_file' IS NULL
-               DO NOTHING
-           RETURNING id""",
-        (chunk_id, space_id, speaker, text, str(embedding), f"mcp:{source}", importance, meta),
-    )
+    try:
+        with refusing_too_many_words():
+            inserted = await execute_returning(
+                """INSERT INTO chunks
+                       (id, space_id, chunk_index, speaker, content, embedding,
+                        source, importance, metadata)
+                   VALUES (%s, %s, 0, %s, %s, %s::vector, %s, %s, %s::jsonb)
+                   ON CONFLICT (space_id, (metadata->>'content_hash'))
+                       WHERE metadata->>'content_hash' IS NOT NULL
+                         AND metadata->>'source_file' IS NULL
+                       DO NOTHING
+                   RETURNING id""",
+                (
+                    chunk_id,
+                    space_id,
+                    speaker,
+                    text,
+                    str(embedding),
+                    f"mcp:{source}",
+                    importance,
+                    meta,
+                ),
+            )
+    except FileRefused as e:
+        raise ToolError(str(e)) from None
 
     if inserted is None:
         # The row already existed, or a concurrent call won the race. Either
         # way the caller gets the same answer as before: the existing chunk.
+        # The one that caused it: a part of a file can hold the same text.
         existing = await fetch_one(
-            """SELECT id FROM chunks
-               WHERE space_id = %s
-                 AND metadata->>'content_hash' = %s""",
+            """SELECT c.id,
+                      (c.metadata->>'forgotten')::boolean IS TRUE AS forgotten,
+                      EXISTS (SELECT 1 FROM entity_mentions m WHERE m.chunk_id = c.id) AS named
+               FROM chunks c
+               WHERE c.space_id = %s
+                 AND c.metadata->>'content_hash' = %s
+                 AND c.metadata->>'source_file' IS NULL""",
             (space_id, content_hash),
         )
+        added = None
+        # A memory stored without names, for example because the app stopped
+        # while it was read, gets them now. A forgotten one stays as it is.
+        if existing and not existing["named"] and not existing["forgotten"]:
+            partial = await _run_extraction(str(existing["id"]), text, space_id)
+            added = note(looked_again=True, partial=partial)
         return _dumps(
             {
                 "stored": False,
                 "duplicate": True,
                 "existing_chunk_id": str(existing["id"]) if existing else None,
-                "message": "This memory already exists (exact duplicate).",
+                "message": with_note("This memory already exists (exact duplicate).", added),
             }
         )
 
@@ -635,7 +665,7 @@ async def remember(
     # helper swallows extraction errors so the chunk stays committed;
     # skipping it here silently orphaned MCP-stored memories from the
     # knowledge graph, which is what #100 reported.
-    await _run_extraction(chunk_id, text, space_id)
+    partial = await _run_extraction(chunk_id, text, space_id)
 
     return _dumps(
         {
@@ -644,7 +674,7 @@ async def remember(
             "space": space,
             "category": category,
             "importance": importance,
-            "message": "Memory stored successfully.",
+            "message": with_note("Memory stored successfully.", note(partial=partial)),
         }
     )
 
@@ -863,6 +893,7 @@ async def move_memory(chunk_id: str, target_space: str) -> str:
     except DuplicateInSpace as e:
         raise ToolError(str(e)) from None
 
+    added = note(partial=result.pop("partial", False))
     if not result["moved"]:
         return _dumps(
             {
@@ -876,7 +907,9 @@ async def move_memory(chunk_id: str, target_space: str) -> str:
         {
             "success": True,
             **result,
-            "message": f"Memory moved from '{result['from_space']}' to '{target_space}'.",
+            "message": with_note(
+                f"Memory moved from '{result['from_space']}' to '{target_space}'.", added
+            ),
         }
     )
 

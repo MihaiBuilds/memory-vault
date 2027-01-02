@@ -286,7 +286,7 @@ class TestTheDatabaseBeingDown:
 
         from memory_vault.api import request_guard
 
-        async def broken(_token):
+        async def broken(_token, timeout=None):
             raise psycopg.OperationalError("the database is away")
 
         monkeypatch.setattr(request_guard, "look_up_token", broken)

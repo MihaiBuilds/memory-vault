@@ -308,13 +308,15 @@ async def move_chunk(chunk_id: str, target_space: str) -> dict[str, Any]:
 
     # Outside the transaction: extraction is best-effort and must not undo a
     # move that has already succeeded.
-    await _run_extraction(str(chunk["id"]), str(chunk["content"]), target_id)
+    partial = await _run_extraction(str(chunk["id"]), str(chunk["content"]), target_id)
 
     return {
         "chunk_id": str(chunk["id"]),
         "from_space": source_space,
         "to_space": target_space,
         "moved": True,
+        # Not a field of an answer: its caller takes it out.
+        "partial": partial,
     }
 
 

@@ -12,7 +12,7 @@ TEXT = (Path(__file__).resolve().parent.parent / "ARCHITECTURE.md").read_text()
 @pytest.mark.parametrize(
     "needle",
     [
-        "as of **v1.8.2**",
+        "as of **v1.9.0**",
         "│  schedules ",
         "`010_schedules.sql`",
         "`expires_at`",

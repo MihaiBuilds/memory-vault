@@ -39,6 +39,7 @@ from collections import OrderedDict, deque
 from urllib.parse import urlsplit
 
 import psycopg
+from psycopg_pool import PoolTimeout
 from python_multipart.multipart import parse_options_header
 
 from memory_vault.api.deps import (
@@ -80,6 +81,10 @@ _MAX_TOKEN_CHARS = 256
 
 # Token lookups share the pool; at most this many run at once.
 _LOOKUPS_AT_ONCE = 4
+# How long one request waits in all: for its turn to look up, then for a
+# connection. Without one limit over both, requests that arrive together while
+# the database is down are refused a few at a time, long after each other.
+_LOOKUP_SECONDS = 30.0
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
 _HOST_SHAPE = re.compile(r"(?P<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?")
@@ -475,8 +480,18 @@ class RequestGuard:
         self._lookups = asyncio.Semaphore(_LOOKUPS_AT_ONCE)
 
     async def _look_up(self, token: str) -> TokenLookup:
-        async with self._lookups:
-            return await look_up_token(token)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _LOOKUP_SECONDS
+        try:
+            await asyncio.wait_for(self._lookups.acquire(), _LOOKUP_SECONDS)
+        except TimeoutError:
+            # The same kind of error as the pool's, so it is answered the same way.
+            raise PoolTimeout(f"no turn to look up within {_LOOKUP_SECONDS:.0f} seconds") from None
+        try:
+            # The pool is given the time that is left, and never none at all.
+            return await look_up_token(token, timeout=max(deadline - loop.time(), 0.001))
+        finally:
+            self._lookups.release()
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":

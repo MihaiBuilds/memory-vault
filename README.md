@@ -323,7 +323,7 @@ If you're running Memory Vault via Docker, use `DB_HOST: "127.0.0.1"`. The bundl
 **The `memory-vault-mcp` image.** Run the image on the compose project's network and point it at the database service by name. Replace `memory-vault` in `memory-vault_default` with your compose project name (by default, the folder's name; `docker compose ls` shows it):
 
 ```bash
-docker run --rm -i --network memory-vault_default -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME=memory_vault -e DB_USER=memory_vault -e DB_PASSWORD=memory_vault ghcr.io/mihaibuilds/memory-vault-mcp:1.8.2
+docker run --rm -i --network memory-vault_default -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME=memory_vault -e DB_USER=memory_vault -e DB_PASSWORD=memory_vault ghcr.io/mihaibuilds/memory-vault-mcp:1.9.0
 ```
 
 As an MCP client setting, the same command is `"command": "docker"` with those words after `docker` as `"args"`. This form does not use the published port, so it does not depend on how your Docker handles `host.docker.internal`. The registry listing mentions that name for a database on the host. It reaches the loopback port above on Docker Desktop (checked on macOS); on Linux it does not reach the database, with or without `--add-host=host.docker.internal:host-gateway`: without it the name does not resolve, and with it the name points at an address the published port does not listen on, so the connection is refused. Use the compose-network form there.
@@ -794,7 +794,7 @@ Memory Vault extracts entities and relationships from every ingested chunk and s
 
 - **spaCy NER** — the small `en_core_web_sm` model (~15 MB, CPU-only) tags `PERSON`, `ORG`, and `PRODUCT` entities, mapped to **Person**, **Project**, and **Tool** respectively.
 - **Concept extraction** — multi-token noun phrases that appear at least twice within a chunk become **Concept** entities. No LLM, no API calls.
-- **Co-occurrence relationships** — any two entities found in the same chunk produce a `related_to` relationship. Edge weight grows with co-occurrence count across chunks.
+- **Co-occurrence relationships** — two entities found in the same part of a chunk produce a `related_to` relationship. A chunk of up to 10,000 characters is one part; a longer one is read in parts of at most 10,000, for up to 60 seconds, and gets at most 100,000 relationships. Edge weight grows with co-occurrence count across chunks.
 - **Per-space deduplication** — entities are deduplicated by `(lower(name), type, space)`, so the same entity stays one node within a space without merging across unrelated projects.
 
 The whole pipeline runs synchronously on ingest, on the same CPU that runs the embeddings — no extra services, no external API costs.
