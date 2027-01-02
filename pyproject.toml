@@ -36,7 +36,7 @@ dependencies = [
     # weasel 1.1.0 moved to httpx2, which installs a different module.
     "httpx>=0.29.0,<1",
     # Cron parsing for the opt-in scheduler (memory-vault scheduler).
-    "croniter>=7.0.0,<8",
+    "croniter>=8.0.1,<9",
     # croniter's own dependency, which it leaves unbounded, and the one that
     # dateutil 4 needs for time zone data.
     "python-dateutil>=4.0.0,<5",
